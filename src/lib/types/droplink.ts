@@ -61,6 +61,7 @@ export interface TransferMetadata {
 
 export interface TransferItem {
   transferId: string;
+  roomId?: string;
   sharedFileId?: string;
   peerId?: string;
   peerName?: string;

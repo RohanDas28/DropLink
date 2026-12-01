@@ -19,7 +19,7 @@ async function createHeadlessPeerContext(browser: Browser): Promise<BrowserConte
 }
 
 test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
-  test("transfers a multi-MB file directly over WebRTC DataChannel with SHA-256 verification", async ({
+  test("transfers a multi-MB file via dedicated waiting screen -> live dashboard with QR code & SHA-256 verification", async ({
     browser,
   }) => {
     const contextA = await createHeadlessPeerContext(browser);
@@ -30,9 +30,15 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     const fileBytes = makeDeterministicBuffer(3 * 1024 * 1024 + 137, 0x20261130);
     const expectedSha = createHash("sha256").update(fileBytes).digest("hex");
 
-    // Peer A opens DropLink, verifies assigned random identity & sigil, attaches file, and creates transfer room
+    // Peer A opens DropLink, checks pre-transfer connection check, attaches file, and creates transfer session
     await pageA.goto("/");
     await expect(pageA.getByText("Send files. Not uploads.")).toBeVisible();
+    await expect(pageA.getByTestId("pre-transfer-check")).toBeVisible();
+    await expect(pageA.getByText("Browser compatibility")).toBeVisible();
+    await expect(pageA.getByText("Network connection")).toBeVisible();
+    await expect(pageA.getByText("Direct connection")).toBeVisible();
+    await expect(pageA.getByText("Relay fallback")).toBeVisible();
+
     const assignedNameA = await pageA.getByPlaceholder("My Computer").inputValue();
     expect(assignedNameA.length).toBeGreaterThan(2);
     expect(assignedNameA).not.toBe("My Computer");
@@ -48,6 +54,18 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await pageA.getByTestId("create-transfer-btn").click();
     await pageA.waitForURL(/\/room\/[A-Za-z0-9_-]+#t=/);
 
+    // Verify Dedicated Waiting Screen with QR code, Share link, Selected files, and Waiting status
+    await expect(pageA.getByTestId("waiting-session-screen")).toBeVisible();
+    await expect(pageA.getByRole("heading", { name: "Transfer session" })).toBeVisible();
+    await expect(pageA.getByText("Ready to send")).toBeVisible();
+    await expect(pageA.getByText("Share this link with the receiving device")).toBeVisible();
+    await expect(pageA.getByTestId("session-qr-code")).toBeVisible();
+    await expect(pageA.getByText("Scan to open on another device")).toBeVisible();
+    await expect(pageA.getByTestId("selected-files-card")).toContainText("airtel-test-payload.bin");
+    await expect(pageA.getByTestId("connection-status-card")).toContainText(
+      "The recipient's connection status will appear here."
+    );
+
     const shareUrl = await pageA.getByTestId("share-link-input").inputValue();
     expect(shareUrl).toContain("/room/");
     expect(shareUrl).toContain("#t=");
@@ -55,20 +73,29 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     // Peer B joins via shareable URL
     await pageB.goto(shareUrl);
 
-    // Wait for direct P2P DataChannel establishment (never claiming TURN)
+    // Waiting screen transforms into Live Transfer Dashboard with plain-English Direct connection
+    await expect(pageA.getByTestId("live-transfer-dashboard")).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
     await expect(pageB.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
+    await expect(pageA.getByTestId("connection-status-card")).toContainText(
+      "Your devices are communicating directly. No relay is currently being used."
+    );
+    await expect(pageA.getByText("Overall transfer")).toBeVisible();
+    await expect(pageA.getByText("Current speed")).toBeVisible();
+    await expect(pageA.getByText("Estimated remaining")).toBeVisible();
 
-    // Peer B sees transfer offer under Incoming Downloads and clicks Download
+    // Peer B sees transfer offer under Incoming Files and clicks Download
     await expect(pageB.getByText("airtel-test-payload.bin")).toBeVisible();
     const downloadPromise = pageB.waitForEvent("download", { timeout: 30_000 });
     await pageB.getByRole("button", { name: /^Download$/i }).click();
 
-    // Both sides reach Completed, trigger real browser download (Ctrl+J), and show matching SHA-256
+    // Both sides reach Completed, trigger real browser download, and show matching SHA-256
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("airtel-test-payload.bin");
     await expect(pageB.getByText("Integrity Verified")).toBeVisible({
@@ -86,6 +113,26 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await expect(
       pageB.getByText("Standby (Direct Active)").or(pageB.getByText("Not Configured"))
     ).toBeVisible();
+
+    // Check /transfers on Peer A (Sent tab + search) and Peer B (Received tab + local notice + clear)
+    await pageA.goto("/transfers");
+    await expect(pageA.getByTestId("local-history-notice")).toBeVisible();
+    await expect(pageA.getByText(/Active session shortcut/i)).toHaveCount(0);
+    await pageA.getByRole("tab", { name: /Sent/i }).click();
+    await expect(pageA.getByText("airtel-test-payload.bin")).toBeVisible();
+    await expect(pageA.getByText("Completed").first()).toBeVisible();
+
+    await pageA.getByPlaceholder("Search by filename...").fill("nonexistent-xyz");
+    await expect(pageA.getByText("airtel-test-payload.bin")).toHaveCount(0);
+    await pageA.getByPlaceholder("Search by filename...").fill("airtel-test");
+    await expect(pageA.getByText("airtel-test-payload.bin")).toBeVisible();
+
+    await pageB.goto("/transfers");
+    await pageB.getByRole("tab", { name: /Received/i }).click();
+    await expect(pageB.getByText("airtel-test-payload.bin")).toBeVisible();
+    await pageB.getByTestId("clear-history-btn").click();
+    await pageB.getByTestId("confirm-clear-history-btn").click();
+    await expect(pageB.getByText("No local transfer history yet")).toBeVisible();
 
     await contextA.close();
     await contextB.close();
@@ -125,10 +172,10 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await pageB.getByRole("button", { name: "Join Transfer" }).click();
 
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
     await expect(pageB.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
 
     // Both A and B drop files simultaneously
@@ -162,13 +209,15 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await contextB.close();
   });
 
-  test("supports pause, resume, and session termination", async ({ browser }) => {
+  test("supports pause, resume, interrupted history reopen, and session termination", async ({
+    browser,
+  }) => {
     const contextA = await createHeadlessPeerContext(browser);
     const contextB = await createHeadlessPeerContext(browser);
     const pageA = await contextA.newPage();
     const pageB = await contextB.newPage();
 
-    const fileBytes = makeDeterministicBuffer(6 * 1024 * 1024 + 511, 0xabcdef01);
+    const fileBytes = makeDeterministicBuffer(12 * 1024 * 1024 + 511, 0xabcdef01);
     const expectedSha = createHash("sha256").update(fileBytes).digest("hex");
 
     await pageA.goto("/");
@@ -178,10 +227,10 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
 
     await pageB.goto(shareUrl);
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
 
-    // Switch chunk size to 64 KB via custom ThemedSelect so transfer takes enough time to observe Pause/Resume cleanly
+    // Switch chunk size to 64 KB via Diagnostics so transfer takes enough time to observe Pause/Resume cleanly
     await pageA.getByTestId("diagnostics-toggle").click();
     await pageA.getByTestId("chunk-size-select").click();
     await pageA.getByRole("option", { name: "64.0 KB" }).click();
@@ -195,14 +244,24 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await expect(pageB.getByText("pause-resume-test.bin")).toBeVisible();
     await pageB.getByRole("button", { name: /^Download$/i }).click();
 
-    const pauseBtn = pageA.getByRole("button", { name: "Pause" });
-    if (await pauseBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await pauseBtn.click();
-      const resumeBtn = pageA.getByRole("button", { name: /^Resume$/i });
-      if (await resumeBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await resumeBtn.click();
-      }
-    }
+    const pauseBtn = pageB.getByRole("button", { name: "Pause", exact: true });
+    await expect(pauseBtn).toBeVisible({ timeout: 5_000 });
+    await pauseBtn.click();
+    await expect(pageB.getByText(/Paused/i).first()).toBeVisible();
+
+    // Navigate Peer B to /transfers -> verify Interrupted status + Reopen button -> reopen & complete
+    await pageB.goto("/transfers");
+    await pageB.getByRole("tab", { name: /Received/i }).click();
+    await expect(pageB.getByText("pause-resume-test.bin")).toBeVisible();
+    await expect(pageB.getByText("Interrupted").first()).toBeVisible();
+    await pageB.getByRole("button", { name: "Reopen" }).first().click();
+    await pageB.waitForURL(/\/room\/[A-Za-z0-9_-]+#t=/);
+
+    const resumeDownloadBtn = pageB.getByRole("button", {
+      name: /Resume/i,
+    });
+    await expect(resumeDownloadBtn.first()).toBeVisible({ timeout: 15_000 });
+    await resumeDownloadBtn.first().click();
 
     await expect(pageB.getByText(`SHA-256: ${expectedSha}`)).toBeVisible({
       timeout: 30_000,
@@ -234,17 +293,17 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
 
     await pageB.goto(shareUrl);
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
 
     // Peer B refreshes the browser tab -> must automatically reclaim session via reconnectToken and re-establish P2P
     await pageB.reload();
     await expect(pageB.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/,
+      "Direct connection",
       { timeout: 20_000 }
     );
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/,
+      "Direct connection",
       { timeout: 20_000 }
     );
 
@@ -262,7 +321,7 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
       timeout: 30_000,
     });
 
-    // Visit /receive page on Peer B and verify IndexedDB history & capability detection render
+    // Visit /receive page on Peer B and verify IndexedDB history renders
     await pageB.goto("/receive");
     await expect(pageB.getByText("post-reload.bin")).toBeVisible();
 
@@ -310,13 +369,13 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     );
     await expect(pageA.getByTestId("mesh-peers-grid")).toBeVisible();
     await expect(pageA.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
     await expect(pageB.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
     await expect(pageC.getByTestId("connection-type-badge")).toContainText(
-      /Direct P2P|STUN-assisted P2P/
+      "Direct connection"
     );
 
     // Host drops a file -> both Peer B and Peer C see Download button and receive it
@@ -348,7 +407,40 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await contextC.close();
   });
 
-  test("verifies all sidebar routes, animations, settings persistence, theme toggle, and mobile responsiveness", async ({
+  test("displays waiting screen while sleeping signalling server wakes up", async ({
+    browser,
+  }) => {
+    const context = await createHeadlessPeerContext(browser);
+    const page = await context.newPage();
+
+    let healthCalls = 0;
+    await page.route("**/127.0.0.1:18080/health", async (route) => {
+      healthCalls++;
+      if (healthCalls <= 2) {
+        await new Promise((r) => setTimeout(r, 900));
+        await route.fulfill({ status: 503, body: "Booting" });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await page.getByTestId("create-transfer-btn").click();
+    await expect(page.getByTestId("server-wake-screen")).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(
+      page.getByText("Waking up transfer server...")
+    ).toBeVisible();
+
+    // Once health returns 200 OK, proceeds straight to /room/...
+    await page.waitForURL(/\/room\/[A-Za-z0-9_-]+#t=/, { timeout: 15_000 });
+    await expect(page.getByTestId("waiting-session-screen")).toBeVisible();
+
+    await context.close();
+  });
+
+  test("verifies clean copy, routes, settings persistence, theme toggle, and mobile responsiveness", async ({
     browser,
   }) => {
     const context = await createHeadlessPeerContext(browser);
@@ -362,26 +454,19 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await expect(page.getByText("Send files.")).toBeVisible();
     await expect(page.getByText("Not uploads.")).toBeVisible();
 
-    // Verify D2/DTLS top badge removed, footer branding & top-right theme toggle present
-    await expect(page.getByText("DTLS", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("D2", { exact: true })).toHaveCount(0);
-    await expect(
-      page.getByRole("link", { name: "Rohan Das creator profile" })
-    ).toHaveAttribute("href", "https://rohandas28.github.io/");
-    await expect(
-      page.getByRole("link", { name: "DropLink creator homepage" })
-    ).toHaveAttribute("href", "https://rohandas28.github.io/");
+    // Verify footer copy & no duplicate portfolio/website links
     await expect(page.getByText("Built by Rohan Das")).toBeVisible();
+    await expect(
+      page.getByText("Files move between devices, not through a cloud drive.").first()
+    ).toBeVisible();
     await expect(page.getByRole("link", { name: "Portfolio" })).toHaveAttribute(
       "href",
       "https://rohandas28.github.io/"
     );
     await expect(page.getByRole("link", { name: "GitHub" })).toBeVisible();
     await expect(page.getByRole("link", { name: "YouTube" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Website" })).toHaveAttribute(
-      "href",
-      "https://rohandas28.github.io/"
-    );
+    await expect(page.getByRole("link", { name: "Website" })).toHaveCount(0);
+    await expect(page.getByText(/20\s*\+?\s*GB/i)).toHaveCount(0);
     await expect(page.getByTestId("theme-toggle-btn")).toBeVisible();
 
     // Verify custom DropLink logo, manifest, favicon, OG & Twitter meta tags
@@ -420,7 +505,7 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     );
     expect(fullBleedWidth).toBe(1280);
 
-    // Verify animations are active on folder illustration and wave background
+    // Verify animations are active on folder illustration
     const folderAnim = await page
       .locator(".animate-folder-float")
       .first()
@@ -439,10 +524,20 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await page.getByRole("link", { name: "Transfers", exact: true }).click();
     await expect(page).toHaveURL(/\/transfers$/);
     await expect(page.getByRole("heading", { name: "Transfers" })).toBeVisible();
+    await expect(page.getByText(/Active session shortcut/i)).toHaveCount(0);
+    await expect(page.getByTestId("local-history-notice")).toBeVisible();
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+
+    // Ensure technical implementation details are absent from main Settings screen
+    await expect(page.getByText("Capabilities & NAT")).toHaveCount(0);
+    await expect(page.getByText("Extra hash verification on every chunk")).toHaveCount(0);
+    await expect(page.getByText(/Direct WebRTC mesh file transfers/i)).toHaveCount(0);
+    await expect(
+      page.getByText("Files move between devices, not through a cloud drive.").first()
+    ).toBeVisible();
 
     // Test custom ThemedSelect dropdown & ThemedSwitch in dark mode + verify contrast
     await page.getByTestId("settings-chunk-select").click();
@@ -455,14 +550,12 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     expect(darkColors.bg).not.toBe("rgba(0, 0, 0, 0)");
     await darkOption.click();
 
-    await page.getByRole("switch", { name: /Per-chunk SHA-256/i }).click();
+    await page.getByRole("switch", { name: /Relay fallback/i }).click();
 
-    // Persist settings & test STUN check
+    // Persist settings
     const nameInput = page.locator('input[type="text"]').first();
     await nameInput.fill("Airtel Studio PC");
     await expect(page.getByText("Saved")).toBeVisible();
-    await page.getByRole("button", { name: /Test STUN/i }).click();
-    await expect(page.getByText(/STUN:/)).toBeVisible({ timeout: 10_000 });
 
     // Toggle Light/Dark mode, verify custom dropdown contrast in light mode, and verify reload persistence
     await page.getByRole("button", { name: /Switch to light mode/i }).click();

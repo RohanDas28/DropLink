@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,7 +14,10 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { SignallingClient } from "@/lib/signalling/client";
+import {
+  SignallingClient,
+  type WakeServerProgress,
+} from "@/lib/signalling/client";
 import { DEVELOPER_BRANDING } from "@/lib/config/branding";
 import {
   loadUserPreferences,
@@ -25,8 +28,10 @@ import { setPendingRoomFiles } from "@/lib/transfer/pending-files";
 import { formatBytes } from "@/lib/utils/format";
 import { DiagnosticLogger } from "@/lib/utils/logger";
 import { BrandLogo } from "./BrandLogo";
+import { ConnectionCheckCard } from "./ConnectionCheckCard";
 import { FileDropzone } from "./FileDropzone";
 import { PeerSigil } from "./PeerSigil";
+import { ServerWakeScreen } from "./ServerWakeScreen";
 import { ThemedSelect } from "./ThemedControls";
 
 const ROOM_SIZE_OPTIONS = [
@@ -74,7 +79,11 @@ export function DropLinkDashboard({
   const [password, setPassword] = useState("");
   const [maxParticipants, setMaxParticipants] = useState<number>(2);
   const [creating, setCreating] = useState(false);
+  const [wakeProgress, setWakeProgress] = useState<WakeServerProgress | null>(
+    null
+  );
   const [createError, setCreateError] = useState<string | null>(null);
+  const createAbortRef = useRef<AbortController | null>(null);
 
   const [joinLinkInput, setJoinLinkInput] = useState("");
   const [joinRoomIdInput, setJoinRoomIdInput] = useState("");
@@ -102,7 +111,10 @@ export function DropLinkDashboard({
   const handleCreateTransfer = async () => {
     if (creating) return;
     setCreating(true);
+    setWakeProgress(null);
     setCreateError(null);
+    const abortController = new AbortController();
+    createAbortRef.current = abortController;
     const logger = new DiagnosticLogger(50);
     const signalling = new SignallingClient(logger);
 
@@ -113,6 +125,14 @@ export function DropLinkDashboard({
         peerName: effectiveName,
         password: password || undefined,
         maxParticipants,
+        signal: abortController.signal,
+        onWakeProgress: (p) => {
+          if (p.phase === "waking" || p.phase === "ready") {
+            setWakeProgress((prev) =>
+              p.phase === "waking" || prev ? p : null
+            );
+          }
+        },
       });
 
       try {
@@ -144,14 +164,25 @@ export function DropLinkDashboard({
       router.push(`/room/${created.roomId}#t=${created.joinToken}`);
     } catch (err) {
       signalling.destroy();
-      setCreateError(
-        err instanceof Error
-          ? `Signalling unreachable: ${err.message}`
-          : "Failed to create room."
-      );
+      if ((err as Error).name !== "AbortError") {
+        setCreateError(
+          err instanceof Error
+            ? err.message
+            : "Could not start the transfer session. Please try again."
+        );
+      }
+      setWakeProgress(null);
     } finally {
+      createAbortRef.current = null;
       setCreating(false);
     }
+  };
+
+  const handleCancelCreate = () => {
+    createAbortRef.current?.abort();
+    createAbortRef.current = null;
+    setWakeProgress(null);
+    setCreating(false);
   };
 
   const handleJoinSubmit = (e: React.FormEvent) => {
@@ -249,6 +280,18 @@ export function DropLinkDashboard({
     );
   }
 
+  if (creating && wakeProgress) {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center py-6">
+        <ServerWakeScreen
+          progress={wakeProgress}
+          mode="create"
+          onCancel={handleCancelCreate}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center py-4 sm:py-8">
       <div className="animate-fade-up text-center">
@@ -280,7 +323,7 @@ export function DropLinkDashboard({
           </span>
         </h1>
         <p className="mt-2.5 text-sm text-slate-600 dark:text-[#8ba396] sm:text-base">
-          Private peer-to-peer transfers with no cloud storage.
+          Files move between devices, not through a cloud drive.
         </p>
 
         {/* Action Pills */}
@@ -443,6 +486,10 @@ export function DropLinkDashboard({
           {createError}
         </div>
       )}
+
+      <div className="mt-5">
+        <ConnectionCheckCard hasLargeFiles={totalBytes >= 256 * 1024 * 1024} />
+      </div>
     </div>
   );
 }

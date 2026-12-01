@@ -74,6 +74,17 @@ export function TransferCard({
 
   const isReceive = item.direction === "receive";
   const isTransferring = item.state === "transferring";
+  const remainingBytes = Math.max(
+    0,
+    item.metadata.fileSize - item.bytesTransferred
+  );
+  const verifyPct =
+    item.metadata.fileSize > 0
+      ? Math.min(
+          100,
+          Math.round((item.hashProgressBytes / item.metadata.fileSize) * 100)
+        )
+      : 100;
   const canSaveCopy =
     isReceive &&
     item.state === "completed" &&
@@ -100,7 +111,11 @@ export function TransferCard({
               {item.metadata.fileName}
             </h3>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs tabular-nums text-slate-500 dark:text-[#8ba396]">
-              <span>{formatBytes(item.metadata.fileSize)}</span>
+              <span>
+                {item.state === "transferring" || item.state === "paused"
+                  ? `${formatBytes(item.bytesTransferred)} / ${formatBytes(item.metadata.fileSize)}`
+                  : formatBytes(item.metadata.fileSize)}
+              </span>
               {item.peerName && (
                 <>
                   <span>·</span>
@@ -119,7 +134,13 @@ export function TransferCard({
               {!isReceive && item.state === "pending-acceptance" && (
                 <>
                   <span>·</span>
-                  <span>Waiting for download</span>
+                  <span>Ready — waiting for recipient</span>
+                </>
+              )}
+              {isReceive && item.state === "pending-acceptance" && (
+                <>
+                  <span>·</span>
+                  <span>Ready to receive</span>
                 </>
               )}
               {isTransferring && (
@@ -129,7 +150,17 @@ export function TransferCard({
                     {formatSpeedMBps(item.currentSpeedBps)}
                   </span>
                   <span>·</span>
-                  <span>{formatEta(item.etaSeconds)}</span>
+                  <span>{formatEta(item.etaSeconds)} left</span>
+                  <span>·</span>
+                  <span>{formatBytes(remainingBytes)} remaining</span>
+                </>
+              )}
+              {item.state === "paused" && (
+                <>
+                  <span>·</span>
+                  <span className="font-medium text-amber-600 dark:text-amber-300">
+                    Paused ({formatBytes(remainingBytes)} left)
+                  </span>
                 </>
               )}
               {item.state === "verifying" && (
@@ -137,7 +168,7 @@ export function TransferCard({
                   <span>·</span>
                   <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#4ade80]">
                     <ShieldCheck className="h-3 w-3 animate-pulse" />
-                    Verifying
+                    Verifying{verifyPct > 0 ? ` (${verifyPct}%)` : "..."}
                   </span>
                 </>
               )}
@@ -152,7 +183,7 @@ export function TransferCard({
                     (item.storageMode === "opfs-worker" ||
                       item.storageMode === "memory-fallback") && (
                       <span className="text-slate-500 dark:text-[#8ba396]">
-                        (Sent to Downloads · Ctrl+J)
+                        (Saved to Downloads)
                       </span>
                     )}
                   {isReceive && item.storageMode === "file-system-access" && (

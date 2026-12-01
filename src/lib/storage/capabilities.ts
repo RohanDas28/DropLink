@@ -24,6 +24,12 @@ function detectBrowserName(): string {
   return "Modern Browser";
 }
 
+let cachedCapabilities: BrowserCapabilities | null = null;
+
+export function getCachedBrowserCapabilities(): BrowserCapabilities | null {
+  return cachedCapabilities;
+}
+
 export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> {
   if (typeof window === "undefined") {
     return {
@@ -78,7 +84,7 @@ export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> 
 
   const indexedDbSupported = typeof indexedDB !== "undefined";
 
-  return {
+  const result: BrowserCapabilities = {
     webRtcSupported,
     dataChannelSupported,
     fileSystemAccessSupported,
@@ -89,6 +95,8 @@ export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> 
     estimatedAvailableBytes,
     browserName: detectBrowserName(),
   };
+  cachedCapabilities = result;
+  return result;
 }
 
 export function selectReceiverStorageMode(
@@ -122,7 +130,7 @@ export function selectReceiverStorageMode(
       return {
         mode: "opfs-worker",
         warning:
-          "Browser OPFS quota may be smaller than this file. For 20 GB+ files on Windows, enable Direct Save-As Picker in Settings (Chrome/Edge).",
+          "Browser storage space may be smaller than this file. If space runs low, enable Ask Where to Save Files in Settings.",
         error: null,
       };
     }

@@ -103,7 +103,11 @@ export class ChunkReassembler {
     }
 
     let entry = this.partials.get(params.chunkIndex);
-    if (!entry || entry.totalLength !== params.chunkTotalLength) {
+    if (
+      !entry ||
+      entry.totalLength !== params.chunkTotalLength ||
+      params.subOffset === 0
+    ) {
       entry = {
         totalLength: params.chunkTotalLength,
         receivedBytes: 0,

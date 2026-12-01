@@ -10,6 +10,9 @@ export interface PersistedTransferRecord {
   direction: TransferDirection;
   metadata: TransferMetadata;
   state: TransferState;
+  peerName?: string;
+  roomId?: string;
+  joinToken?: string;
   storageMode: ReceiverStorageMode | null;
   opfsFileName: string | null;
   fsHandle: FileSystemFileHandle | null;
@@ -155,6 +158,23 @@ export async function deleteTransferRecord(transferId: string): Promise<void> {
     tx.onerror = () => {
       db.close();
       reject(tx.error ?? new Error("Failed to delete transfer record"));
+    };
+  });
+}
+
+export async function clearAllTransferRecords(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    tx.objectStore(STORE_NAME).clear();
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error("Failed to clear transfer records"));
     };
   });
 }

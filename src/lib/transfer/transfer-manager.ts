@@ -19,6 +19,7 @@ import {
 } from "../protocol/control-messages";
 import {
   detectBrowserCapabilities,
+  getCachedBrowserCapabilities,
   selectReceiverStorageMode,
 } from "../storage/capabilities";
 import {
@@ -172,18 +173,31 @@ export class TransferManager {
 
   private totalCorruptedDetected = 0;
   private totalRetransmitted = 0;
+  private roomId?: string;
+  private joinToken?: string;
 
   constructor(
     logger: DiagnosticLogger,
     callbacks: TransferManagerCallbacks,
-    initialTuning?: Partial<TransferTuningConfig>
+    initialTuning?: Partial<TransferTuningConfig>,
+    roomContext?: { roomId?: string; joinToken?: string }
   ) {
     this.logger = logger;
     this.callbacks = callbacks;
     if (initialTuning) {
       this.tuning = { ...this.tuning, ...initialTuning };
     }
+    this.roomId = roomContext?.roomId;
+    this.joinToken = roomContext?.joinToken;
+    if (typeof window !== "undefined") {
+      void detectBrowserCapabilities().catch(() => {});
+    }
     this.startTelemetryTicker();
+  }
+
+  setRoomContext(roomId?: string, joinToken?: string): void {
+    this.roomId = roomId;
+    this.joinToken = joinToken;
   }
 
   getTuning(): TransferTuningConfig {
@@ -235,6 +249,8 @@ export class TransferManager {
 
       const item: TransferItem = {
         transferId: rec.transferId,
+        roomId: rec.roomId,
+        peerName: rec.peerName,
         direction: rec.direction,
         metadata: rec.metadata,
         state: "paused",
@@ -284,9 +300,17 @@ export class TransferManager {
       maxWireMessageSize,
     });
 
-    // Update peer name on existing items for this peer
+    // Update peer name on existing items for this peer, and attach reopened room transfers
     for (const item of this.items.values()) {
       if (item.peerId === peerId) {
+        item.peerName = peerName;
+      } else if (
+        !item.peerId &&
+        item.roomId &&
+        item.roomId === this.roomId &&
+        item.state === "paused"
+      ) {
+        item.peerId = peerId;
         item.peerName = peerName;
       }
     }
@@ -508,6 +532,7 @@ export class TransferManager {
 
     const item: TransferItem = {
       transferId,
+      roomId: this.roomId,
       sharedFileId: sharedFile.sharedFileId,
       peerId,
       peerName,
@@ -542,6 +567,9 @@ export class TransferManager {
       direction: "send",
       metadata,
       state: "pending-acceptance",
+      peerName,
+      roomId: this.roomId,
+      joinToken: this.joinToken,
       storageMode: null,
       opfsFileName: null,
       fsHandle: null,
@@ -668,7 +696,8 @@ export class TransferManager {
     if (!item || item.direction !== "receive") return;
 
     const meta = item.metadata;
-    const caps = await detectBrowserCapabilities();
+    const caps =
+      getCachedBrowserCapabilities() ?? (await detectBrowserCapabilities());
     const storagePlan = selectReceiverStorageMode(caps, meta.fileSize, {
       preferDirectSavePicker: this.tuning.preferDirectSavePicker,
     });
@@ -685,6 +714,46 @@ export class TransferManager {
       return;
     }
 
+    // Prompt File System Access picker immediately inside user-click gesture when starting a fresh direct-to-disk save
+    let prePickedHandle: FileSystemFileHandle | null = null;
+    if (storagePlan.mode === "file-system-access" && !item.canResume) {
+      try {
+        const picker = (
+          window as unknown as {
+            showSaveFilePicker: (opts?: {
+              suggestedName?: string;
+            }) => Promise<FileSystemFileHandle>;
+          }
+        ).showSaveFilePicker;
+        prePickedHandle = await picker({
+          suggestedName: sanitizeFileName(meta.fileName),
+        });
+      } catch (pickerErr) {
+        if (
+          pickerErr instanceof DOMException &&
+          pickerErr.name === "AbortError"
+        ) {
+          item.state = "pending-acceptance";
+          item.error =
+            "Save dialog cancelled. Click Download to choose where to save.";
+          this.emitItems();
+          return;
+        }
+        const opfsFits =
+          caps.opfsSupported &&
+          (caps.estimatedAvailableBytes === null ||
+            meta.fileSize <= caps.estimatedAvailableBytes);
+        if (!opfsFits) {
+          item.state = "pending-acceptance";
+          item.error =
+            "Please click Download to choose a folder for saving this file.";
+          this.emitItems();
+          return;
+        }
+        storagePlan.mode = "opfs-worker";
+      }
+    }
+
     item.state = "preparing";
     item.error = storagePlan.warning;
     item.storageMode = storagePlan.mode;
@@ -693,9 +762,9 @@ export class TransferManager {
     const senderPeerId = item.peerId || "";
     const senderPeerName = item.peerName || "Sender";
 
+    const existingRec = await findMatchingIncompleteReceiveTransfer(meta);
     let session = this.receiveSessions.get(transferId);
     if (!session) {
-      const existingRec = await findMatchingIncompleteReceiveTransfer(meta);
       const bitmapBytes = Math.ceil(meta.totalChunks / 8);
       const bitmap = new Uint8Array(bitmapBytes);
       if (existingRec?.chunkBitmap) {
@@ -732,12 +801,13 @@ export class TransferManager {
     }
 
     try {
-      const existingRec = await findMatchingIncompleteReceiveTransfer(meta);
       let writer: ReceiverDiskWriter;
       let isResuming = false;
 
       if (storagePlan.mode === "file-system-access") {
-        if (existingRec?.fsHandle) {
+        if (prePickedHandle) {
+          writer = new FileSystemAccessDiskWriter(prePickedHandle);
+        } else if (existingRec?.fsHandle) {
           writer = new FileSystemAccessDiskWriter(existingRec.fsHandle);
           isResuming = true;
         } else {
@@ -762,7 +832,11 @@ export class TransferManager {
                 "Save dialog cancelled. Click Download to choose where to save."
               );
             }
-            if (!caps.opfsSupported) {
+            const opfsFits =
+              caps.opfsSupported &&
+              (caps.estimatedAvailableBytes === null ||
+                meta.fileSize <= caps.estimatedAvailableBytes);
+            if (!opfsFits) {
               throw pickerErr;
             }
             const opfsName = `${transferId}-${sanitizeFileName(meta.fileName)}`;
@@ -953,6 +1027,39 @@ export class TransferManager {
     }
   }
 
+  async acceptAllIncomingTransfers(): Promise<void> {
+    const pending = this.getItems().filter(
+      (i) => i.direction === "receive" && i.state === "pending-acceptance"
+    );
+    for (const item of pending) {
+      await this.acceptIncomingTransfer(item.transferId);
+    }
+  }
+
+  pauseAllTransfers(): void {
+    for (const item of this.getItems()) {
+      if (item.state === "transferring" || item.state === "preparing") {
+        this.pauseTransfer(item.transferId);
+      }
+    }
+  }
+
+  async resumeAllTransfers(): Promise<void> {
+    for (const item of this.getItems()) {
+      if (item.state === "paused" && !item.needsFileReselect) {
+        await this.resumeTransfer(item.transferId);
+      }
+    }
+  }
+
+  async cancelAllTransfers(): Promise<void> {
+    for (const item of this.getItems()) {
+      if (item.state !== "completed" && item.state !== "cancelled") {
+        await this.cancelTransfer(item.transferId);
+      }
+    }
+  }
+
   async handleControlMessage(peerId: string, raw: string): Promise<void> {
     let msg: ControlMessage;
     try {
@@ -988,6 +1095,7 @@ export class TransferManager {
           });
           return;
         }
+        void detectBrowserCapabilities().catch(() => {});
         const meta = msg.metadata;
         const existingItem = this.items.get(meta.transferId);
         if (
@@ -1003,6 +1111,7 @@ export class TransferManager {
 
         const item: TransferItem = {
           transferId: meta.transferId,
+          roomId: this.roomId,
           peerId,
           peerName,
           direction: "receive",
@@ -1065,7 +1174,11 @@ export class TransferManager {
         if (!item) return;
         item.state = "cancelled";
         item.error = msg.reason;
-        this.sendSessions.get(msg.transferId)?.hashAbort?.abort();
+        const s = this.sendSessions.get(msg.transferId);
+        s?.hashAbort?.abort();
+        if (s) {
+          void this.persistSendState(s, item, "cancelled");
+        }
         this.emitItems();
         return;
       }
@@ -1098,8 +1211,17 @@ export class TransferManager {
           await r.writer?.cleanupPartial();
           this.receiveSessions.delete(msg.transferId);
         }
-        this.sendSessions.get(msg.transferId)?.hashAbort?.abort();
+        const s = this.sendSessions.get(msg.transferId);
+        s?.hashAbort?.abort();
         this.sendSessions.delete(msg.transferId);
+        const rec = await getTransferRecord(msg.transferId);
+        if (rec) {
+          await saveTransferRecord({
+            ...rec,
+            state: "cancelled",
+            error: item.error,
+          }).catch(() => {});
+        }
         this.emitItems();
         return;
       }
@@ -1171,6 +1293,10 @@ export class TransferManager {
           item.state = "failed";
           item.error =
             msg.error || "Receiver integrity verification failed (SHA-256 mismatch)";
+          const s = this.sendSessions.get(msg.transferId);
+          if (s) {
+            void this.persistSendState(s, item, "failed");
+          }
           this.callbacks.onStatusHint("Failed");
         }
         this.emitItems();
@@ -1183,6 +1309,13 @@ export class TransferManager {
         item.state = "failed";
         item.error = msg.message;
         item.currentSpeedBps = 0;
+        const s = this.sendSessions.get(msg.transferId);
+        if (s) {
+          void this.persistSendState(s, item, "failed");
+        } else {
+          const r = this.receiveSessions.get(msg.transferId);
+          if (r) void this.persistReceiveState(r, "failed", msg.message);
+        }
         this.emitItems();
         return;
       }
@@ -1502,6 +1635,7 @@ export class TransferManager {
           transferId: r.transferId,
           message,
         });
+        void this.persistReceiveState(r, "failed", message);
         this.callbacks.onStatusHint("Failed");
         this.emitItems();
         return;
@@ -1714,6 +1848,7 @@ export class TransferManager {
           : "Verification failed";
       item.state = "failed";
       item.error = msg;
+      await this.persistReceiveState(r, "failed", msg);
       this.sendControl(r.peerId, {
         type: "transfer-verified",
         transferId: r.transferId,
@@ -1905,6 +2040,9 @@ export class TransferManager {
       direction: "send",
       metadata: item.metadata,
       state,
+      peerName: item.peerName ?? s.peerName,
+      roomId: this.roomId,
+      joinToken: this.joinToken,
       storageMode: null,
       opfsFileName: null,
       fsHandle: null,
@@ -1925,11 +2063,15 @@ export class TransferManager {
     error: string | null = null,
     verifiedSha256: string | null = null
   ): Promise<void> {
+    const item = this.items.get(r.transferId);
     await saveTransferRecord({
       transferId: r.transferId,
       direction: "receive",
       metadata: r.metadata,
       state,
+      peerName: item?.peerName ?? r.peerName,
+      roomId: this.roomId,
+      joinToken: this.joinToken,
       storageMode: r.writer?.mode ?? null,
       opfsFileName: r.writer?.opfsFileName ?? null,
       fsHandle: r.writer?.fsHandle ?? null,
@@ -1951,8 +2093,13 @@ export class TransferManager {
       let aggPeak = 0;
       let maxEta: number | null = null;
       let anyActive = false;
+      let anyVerifying = false;
 
       for (const [id, item] of this.items.entries()) {
+        if (item.state === "verifying") {
+          anyVerifying = true;
+          continue;
+        }
         if (item.state !== "transferring") continue;
         anyActive = true;
         const sampler =
@@ -1980,8 +2127,10 @@ export class TransferManager {
         }
       }
 
-      if (anyActive) {
+      if (anyActive || anyVerifying) {
         this.emitItems();
+      }
+      if (anyActive) {
         this.callbacks.onDiagnosticsDelta({
           currentSpeedBps: aggCurrent,
           averageSpeedBps: aggAvg,

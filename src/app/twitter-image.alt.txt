@@ -1,1 +1,1 @@
-DropLink by Rohan Das | Send files. Not uploads. Direct WebRTC encrypted file transfer.
+DropLink by Rohan Das | Send files. Not uploads. Files move between devices, not through a cloud drive.

@@ -2,24 +2,16 @@
 
 import { useEffect, useState } from "react";
 import {
-  Activity,
   Check,
-  CheckCircle2,
   Dices,
   ExternalLink,
-  HardDrive,
   Settings as SettingsIcon,
-  Sliders,
 } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { PeerSigil } from "@/components/PeerSigil";
 import { ThemedSelect, ThemedSwitch } from "@/components/ThemedControls";
 import { DEVELOPER_BRANDING } from "@/lib/config/branding";
 import { getPeerSigilForName } from "@/lib/identity/wizard-identities";
-import {
-  detectBrowserCapabilities,
-  type BrowserCapabilities,
-} from "@/lib/storage/capabilities";
 import {
   DEFAULT_PREFERENCES,
   loadUserPreferences,
@@ -29,10 +21,6 @@ import {
 } from "@/lib/storage/preferences";
 import { CHUNK_SIZE_OPTIONS, type TuningMode } from "@/lib/types/droplink";
 import { formatBytes } from "@/lib/utils/format";
-import {
-  runStunPreflightCheck,
-  type StunPreflightResult,
-} from "@/lib/webrtc/ice-config";
 
 const CHUNK_OPTIONS = CHUNK_SIZE_OPTIONS.map((sz) => ({
   value: sz,
@@ -42,20 +30,16 @@ const CHUNK_OPTIONS = CHUNK_SIZE_OPTIONS.map((sz) => ({
 
 const MODE_OPTIONS: Array<{ value: TuningMode; label: string; hint?: string }> = [
   { value: "adaptive", label: "Adaptive", hint: "Recommended" },
-  { value: "max-throughput", label: "Max Throughput", hint: "300+ Mbps" },
+  { value: "max-throughput", label: "Max Throughput" },
   { value: "low-memory", label: "Low Memory" },
 ];
 
 export default function SettingsPage() {
   const [prefs, setPrefs] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [savedToast, setSavedToast] = useState(false);
-  const [caps, setCaps] = useState<BrowserCapabilities | null>(null);
-  const [preflight, setPreflight] = useState<StunPreflightResult | null>(null);
-  const [testingNat, setTestingNat] = useState(false);
 
   useEffect(() => {
     queueMicrotask(() => setPrefs(loadUserPreferences()));
-    void detectBrowserCapabilities().then(setCaps);
   }, []);
 
   const updatePrefs = (next: UserPreferences) => {
@@ -63,16 +47,6 @@ export default function SettingsPage() {
     saveUserPreferences(next);
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 1400);
-  };
-
-  const handleRunNatTest = async () => {
-    setTestingNat(true);
-    try {
-      const res = await runStunPreflightCheck();
-      setPreflight(res);
-    } finally {
-      setTestingNat(false);
-    }
   };
 
   return (
@@ -86,7 +60,7 @@ export default function SettingsPage() {
             </h1>
           </div>
           <p className="mt-1 text-sm text-slate-600 dark:text-[#8ba396]">
-            Default peer identity, chunk size, and NAT diagnostics.
+            Customize your device name, transfer speed profile, and save behavior.
           </p>
         </div>
 
@@ -98,13 +72,12 @@ export default function SettingsPage() {
         )}
       </div>
 
-      {/* Identity & Tuning Card */}
+      {/* Identity & Preferences Card */}
       <div className="droplink-card animate-fade-up space-y-4 rounded-2xl p-5">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-[#8ba396]">
             <span>
-              Peer Identity & Sigil (
-              {getPeerSigilForName(prefs.displayName).label})
+              Device Identity ({getPeerSigilForName(prefs.displayName).label})
             </span>
             <button
               type="button"
@@ -138,7 +111,7 @@ export default function SettingsPage() {
 
         <div className="grid gap-3.5 sm:grid-cols-2">
           <ThemedSelect
-            label="Default Chunk Size"
+            label="Transfer Block Size"
             value={prefs.tuning.chunkSize}
             options={CHUNK_OPTIONS}
             testId="settings-chunk-select"
@@ -151,7 +124,7 @@ export default function SettingsPage() {
           />
 
           <ThemedSelect
-            label="Flow Control Mode"
+            label="Speed Profile"
             value={prefs.tuning.mode}
             options={MODE_OPTIONS}
             testId="settings-mode-select"
@@ -181,20 +154,9 @@ export default function SettingsPage() {
 
         <div className="grid gap-3 pt-1 sm:grid-cols-2">
           <ThemedSwitch
-            checked={prefs.tuning.perChunkSha256}
-            label="Per-chunk SHA-256"
-            hint="Extra hash verification on every chunk"
-            onChange={(perChunkSha256) =>
-              updatePrefs({
-                ...prefs,
-                tuning: { ...prefs.tuning, perChunkSha256 },
-              })
-            }
-          />
-          <ThemedSwitch
             checked={prefs.tuning.allowTurnFallback}
-            label="TURN Relay Fallback"
-            hint="Use configured relay if direct P2P fails"
+            label="Relay fallback"
+            hint="Use a relay server if a direct connection isn't available"
             onChange={(allowTurnFallback) =>
               updatePrefs({
                 ...prefs,
@@ -204,8 +166,8 @@ export default function SettingsPage() {
           />
           <ThemedSwitch
             checked={prefs.tuning.preferDirectSavePicker}
-            label="Ask Save Location (Bypass Ctrl+J)"
-            hint="Pick a folder upfront for huge files instead of saving to Browser Downloads"
+            label="Ask where to save files"
+            hint="Choose a destination folder upfront instead of saving to Downloads"
             onChange={(preferDirectSavePicker) =>
               updatePrefs({
                 ...prefs,
@@ -214,58 +176,6 @@ export default function SettingsPage() {
             }
           />
         </div>
-      </div>
-
-      {/* Browser Storage & NAT Check Card */}
-      <div className="droplink-card animate-fade-up space-y-4 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-[#8ba396]">
-            <HardDrive className="h-3.5 w-3.5 text-emerald-600 dark:text-[#4ade80]" />
-            Capabilities & NAT
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void handleRunNatTest()}
-            disabled={testingNat}
-            className="btn-ghost-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-[#4ade80]"
-          >
-            <Activity className="h-3.5 w-3.5" />
-            {testingNat ? "Testing..." : "Test STUN / NAT"}
-          </button>
-        </div>
-
-        {caps && (
-          <div className="flex flex-wrap gap-2 text-xs">
-            <CapabilityPill
-              label="File System Access"
-              ok={caps.fileSystemAccessSupported}
-            />
-            <CapabilityPill
-              label={
-                caps.estimatedAvailableBytes !== null
-                  ? `OPFS (${formatBytes(caps.estimatedAvailableBytes)})`
-                  : "OPFS"
-              }
-              ok={caps.opfsSupported}
-            />
-            <CapabilityPill label="IndexedDB" ok={caps.indexedDbSupported} />
-            <CapabilityPill
-              label="WebRTC DataChannel"
-              ok={caps.dataChannelSupported}
-            />
-          </div>
-        )}
-
-        {preflight && (
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3.5 py-2.5 text-xs tabular-nums text-slate-700 dark:text-slate-200">
-            <Sliders className="mr-1.5 inline h-3.5 w-3.5 text-emerald-600 dark:text-[#4ade80]" />
-            STUN: {preflight.stunReachable ? "Reachable" : "Blocked"} ·{" "}
-            {preflight.srflxCount} reflexive / {preflight.hostCount} host ·{" "}
-            {preflight.hasIpv6 ? "IPv6 ready" : "IPv4 only"} · NAT:{" "}
-            {preflight.natTypeHint} ({preflight.durationMs} ms)
-          </div>
-        )}
       </div>
 
       {/* Creator & Personal Brand Card */}
@@ -282,7 +192,7 @@ export default function SettingsPage() {
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-600 dark:text-[#8ba396]">
-              Direct WebRTC mesh file transfers with zero cloud storage.
+              Files move between devices, not through a cloud drive.
             </p>
           </div>
         </div>
@@ -299,16 +209,5 @@ export default function SettingsPage() {
         </a>
       </div>
     </div>
-  );
-}
-
-function CapabilityPill({ label, ok }: { label: string; ok: boolean }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/75 px-3 py-1 font-medium text-slate-700 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-200">
-      <CheckCircle2
-        className={`h-3.5 w-3.5 ${ok ? "text-emerald-600 dark:text-[#4ade80]" : "text-amber-500 dark:text-amber-400"}`}
-      />
-      {label}
-    </span>
   );
 }

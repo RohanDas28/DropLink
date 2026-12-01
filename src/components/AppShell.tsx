@@ -203,7 +203,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { label: "Portfolio", href: DEVELOPER_BRANDING.portfolioUrl },
     { label: "GitHub", href: DEVELOPER_BRANDING.githubUrl },
     { label: "YouTube", href: DEVELOPER_BRANDING.youtubeUrl },
-    { label: "Website", href: DEVELOPER_BRANDING.websiteUrl },
   ];
 
   return (
@@ -288,7 +287,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="hidden items-center gap-2 text-xs font-medium text-slate-500 dark:text-[#8ba396] md:flex">
             <span className="h-2 w-2 rounded-full bg-[#4ade80] shadow-sm shadow-[#4ade80]/60" />
-            <span>Peer-to-Peer Encrypted Engine</span>
+            <span>Encrypted Device-to-Device Transfers</span>
           </div>
 
           <div className="relative flex items-center gap-2">
@@ -333,8 +332,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   End-to-End Encrypted Transfers
                 </div>
                 <p className="mt-1.5 leading-relaxed text-slate-600 dark:text-[#8ba396]">
-                  Files stream directly over WebRTC DataChannels. Only SDP/ICE
-                  metadata touches the signalling server.
+                  Files move directly between your devices with end-to-end
+                  encryption, never through a cloud drive.
                 </p>
               </div>
             )}
@@ -349,10 +348,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Subtle Developer Credit Footer */}
         <footer className="relative z-10 border-t border-slate-200/70 px-4 py-3 text-xs text-slate-500 dark:border-white/[0.06] dark:text-[#7a9184] sm:px-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <BrandLogo size="xs" />
-              <span className="font-medium text-slate-600 dark:text-[#96ada0]">
-                {DEVELOPER_BRANDING.creditText}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="inline-flex items-center gap-2">
+                <BrandLogo size="xs" />
+                <span className="font-medium text-slate-600 dark:text-[#96ada0]">
+                  {DEVELOPER_BRANDING.creditText}
+                </span>
+              </div>
+              <span className="hidden text-slate-300 dark:text-white/15 sm:inline">
+                ·
+              </span>
+              <span className="text-slate-500 dark:text-[#8ba396]">
+                Files move between devices, not through a cloud drive.
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3.5">

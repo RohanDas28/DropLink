@@ -243,6 +243,9 @@ export class OpfsWorkerDiskWriter implements ReceiverDiskWriter {
   }
 
   async initNew(): Promise<void> {
+    if (typeof navigator !== "undefined" && navigator.storage?.persist) {
+      void navigator.storage.persist().catch(() => false);
+    }
     await this.callWorker({
       op: "init",
       fileName: this.opfsFileName,
@@ -267,7 +270,7 @@ export class OpfsWorkerDiskWriter implements ReceiverDiskWriter {
       [copy.buffer]
     );
     this.unflushedWrites++;
-    if (this.unflushedWrites >= 16) {
+    if (this.unflushedWrites >= 64) {
       this.unflushedWrites = 0;
       await this.callWorker({ op: "flush" });
     }
@@ -308,10 +311,14 @@ export class OpfsWorkerDiskWriter implements ReceiverDiskWriter {
     a.style.display = "none";
     document.body.appendChild(a);
     a.click();
+    const revokeDelayMs = Math.max(
+      120_000,
+      Math.min(3_600_000, Math.ceil(file.size / (4 * 1024 * 1024)) * 1000)
+    );
     setTimeout(() => {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 60_000);
+    }, revokeDelayMs);
   }
 
   async close(): Promise<void> {
@@ -398,5 +405,17 @@ export class BoundedMemoryDiskWriter implements ReceiverDiskWriter {
 
   async cleanupPartial(): Promise<void> {
     this.highestWritten = 0;
+  }
+}
+
+export async function cleanupAllOpfsPartials(): Promise<void> {
+  if (typeof navigator === "undefined" || !navigator.storage?.getDirectory) {
+    return;
+  }
+  try {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry("droplink-partials", { recursive: true });
+  } catch {
+    // ignore if directory does not exist
   }
 }

@@ -101,13 +101,17 @@ export type ControlMessage =
     };
 
 export function encodeBitmapBase64(bitmap: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bitmap.length; i += chunk) {
-    const slice = bitmap.subarray(i, i + chunk);
-    binary += String.fromCharCode(...slice);
+  const parts: string[] = [];
+  const step = 0x4000;
+  for (let i = 0; i < bitmap.length; i += step) {
+    const end = Math.min(i + step, bitmap.length);
+    let chunkStr = "";
+    for (let j = i; j < end; j++) {
+      chunkStr += String.fromCharCode(bitmap[j]!);
+    }
+    parts.push(chunkStr);
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 export function decodeBitmapBase64(b64: string): Uint8Array {

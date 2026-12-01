@@ -3,6 +3,25 @@
 import type { ConnectionPathType, DropLinkStatus } from "@/lib/types/droplink";
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert, Wifi } from "lucide-react";
 
+function formatStatusLabel(status: DropLinkStatus): string {
+  switch (status) {
+    case "Direct connection established":
+      return "Connected";
+    case "TURN relay active":
+      return "Using relay";
+    case "Establishing direct connection":
+      return "Connecting";
+    case "Preparing transfer":
+      return "Preparing";
+    case "Verifying file":
+      return "Verifying";
+    case "Failed":
+      return "Connection failed";
+    default:
+      return status;
+  }
+}
+
 export function StatusPill({ status }: { status: DropLinkStatus }) {
   const isError = status === "Failed";
   const isTurn = status === "TURN relay active";
@@ -44,9 +63,24 @@ export function StatusPill({ status }: { status: DropLinkStatus }) {
           <span className="relative inline-flex h-2 w-2 rounded-full bg-[#4ade80]" />
         </span>
       )}
-      {status}
+      {formatStatusLabel(status)}
     </span>
   );
+}
+
+export function formatConnectionLabel(
+  connectionType: ConnectionPathType
+): string {
+  if (
+    connectionType === "Direct P2P" ||
+    connectionType === "STUN-assisted P2P"
+  ) {
+    return "Direct connection";
+  }
+  if (connectionType === "TURN relay") {
+    return "Relay connection";
+  }
+  return "Connecting";
 }
 
 export function ConnectionTypeBadge({
@@ -67,7 +101,7 @@ export function ConnectionTypeBadge({
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-300 ${styles}`}
     >
       <Wifi className="h-3 w-3" />
-      {connectionType}
+      {formatConnectionLabel(connectionType)}
     </span>
   );
 }

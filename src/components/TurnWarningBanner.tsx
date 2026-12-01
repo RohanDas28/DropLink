@@ -6,11 +6,10 @@ import { formatBytes } from "@/lib/utils/format";
 export function TurnWarningBanner({
   turnActive,
   turnBytesTransferred,
-  pathExplanation,
 }: {
   turnActive: boolean;
   turnBytesTransferred: number;
-  pathExplanation: string;
+  pathExplanation?: string;
 }) {
   if (!turnActive) return null;
 
@@ -23,12 +22,10 @@ export function TurnWarningBanner({
       <div className="flex items-center gap-3">
         <AlertTriangle className="h-4 w-4 shrink-0 animate-subtle-pulse text-amber-500" />
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="font-semibold">
-            TURN Relay Active (Not Direct P2P)
-          </span>
-          <span className="opacity-85">{pathExplanation}</span>
+          <span className="font-semibold">Relay connection active</span>
           <span className="opacity-85">
-            Large transfers consume relay bandwidth.
+            A relay is helping connect your devices because a direct connection
+            wasn&apos;t available.
           </span>
           {turnBytesTransferred > 0 && (
             <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-semibold tabular-nums">

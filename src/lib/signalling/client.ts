@@ -9,6 +9,28 @@ import type { SignallingStatus } from "../types/droplink";
 import type { DiagnosticLogger } from "../utils/logger";
 
 let cachedRuntimeSignallingUrl: string | null = null;
+let cachedWebTurnConfigured: boolean | null = null;
+let lastServerAwakeAt = 0;
+let lastSignallingTurnConfigured = false;
+let inFlightWakePromise: Promise<SignallingHealthResult> | null = null;
+let lastWakeProgress: WakeServerProgress | null = null;
+const wakeProgressSubscribers = new Set<(p: WakeServerProgress) => void>();
+
+export interface SignallingHealthResult {
+  ok: boolean;
+  turnConfigured: boolean;
+  wokeUp: boolean;
+  elapsedMs: number;
+  isRemoteHost: boolean;
+  error?: string;
+}
+
+export interface WakeServerProgress {
+  phase: "checking" | "waking" | "ready" | "error";
+  attempt: number;
+  elapsedMs: number;
+  isRemoteHost: boolean;
+}
 
 function normalizeWsUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -102,7 +124,13 @@ async function resolveSignallingUrl(): Promise<string> {
     try {
       const res = await fetch("/api/health", { cache: "no-store" });
       if (res.ok) {
-        const data = (await res.json()) as { signallingUrl?: string | null };
+        const data = (await res.json()) as {
+          signallingUrl?: string | null;
+          turnConfigured?: boolean;
+        };
+        if (typeof data.turnConfigured === "boolean") {
+          cachedWebTurnConfigured = data.turnConfigured;
+        }
         if (data.signallingUrl) {
           cachedRuntimeSignallingUrl = normalizeWsUrl(data.signallingUrl);
           return cachedRuntimeSignallingUrl;
@@ -120,6 +148,252 @@ async function resolveSignallingUrl(): Promise<string> {
     );
   }
   return fallback;
+}
+
+export function wsUrlToHealthUrl(wsUrl: string): string | null {
+  try {
+    const normalized = normalizeWsUrl(wsUrl);
+    const parsed = new URL(normalized);
+    parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+    parsed.pathname = "/health";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function isRemoteSignallingUrl(wsUrl: string): boolean {
+  try {
+    const parsed = new URL(normalizeWsUrl(wsUrl));
+    return !isLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export async function checkWebAppTurnConfigured(): Promise<boolean> {
+  if (cachedWebTurnConfigured !== null) return cachedWebTurnConfigured;
+  if (typeof window === "undefined") return false;
+  try {
+    const res = await fetch("/api/health", { cache: "no-store" });
+    if (res.ok) {
+      const data = (await res.json()) as { turnConfigured?: boolean };
+      if (typeof data.turnConfigured === "boolean") {
+        cachedWebTurnConfigured = data.turnConfigured;
+        return data.turnConfigured;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function getLastKnownTurnConfigured(): boolean {
+  return Boolean(lastSignallingTurnConfigured || cachedWebTurnConfigured);
+}
+
+export async function wakeSignallingServer(options?: {
+  wsUrl?: string;
+  onProgress?: (progress: WakeServerProgress) => void;
+  signal?: AbortSignal;
+  forceCheck?: boolean;
+}): Promise<SignallingHealthResult> {
+  if (options?.signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+
+  let wsUrl = options?.wsUrl?.trim() || "";
+  if (!wsUrl) {
+    wsUrl = await resolveSignallingUrl();
+  }
+  const isRemoteHost = isRemoteSignallingUrl(wsUrl);
+
+  if (
+    !options?.forceCheck &&
+    lastServerAwakeAt > 0 &&
+    Date.now() - lastServerAwakeAt < 15_000
+  ) {
+    const webTurn = await checkWebAppTurnConfigured();
+    const res: SignallingHealthResult = {
+      ok: true,
+      turnConfigured: lastSignallingTurnConfigured || webTurn,
+      wokeUp: false,
+      elapsedMs: 0,
+      isRemoteHost,
+    };
+    options?.onProgress?.({
+      phase: "ready",
+      attempt: 1,
+      elapsedMs: 0,
+      isRemoteHost,
+    });
+    return res;
+  }
+
+  const healthUrl = wsUrlToHealthUrl(wsUrl);
+  if (!healthUrl) {
+    return {
+      ok: false,
+      turnConfigured: false,
+      wokeUp: false,
+      elapsedMs: 0,
+      isRemoteHost,
+      error: "Invalid server address.",
+    };
+  }
+
+  if (inFlightWakePromise && !options?.forceCheck) {
+    if (options?.onProgress) {
+      const cb = options.onProgress;
+      wakeProgressSubscribers.add(cb);
+      if (lastWakeProgress) cb(lastWakeProgress);
+      return inFlightWakePromise.finally(() => {
+        wakeProgressSubscribers.delete(cb);
+      });
+    }
+    return inFlightWakePromise;
+  }
+
+  const emitProgress = (progress: WakeServerProgress) => {
+    lastWakeProgress = progress;
+    options?.onProgress?.(progress);
+    for (const sub of wakeProgressSubscribers) {
+      sub(progress);
+    }
+  };
+
+  const runWake = async (): Promise<SignallingHealthResult> => {
+    const startedAt = Date.now();
+    const maxWaitMs = isRemoteHost ? 85_000 : 4_000;
+    let attempt = 0;
+    let wokeUpEmitted = false;
+
+    emitProgress({
+      phase: "checking",
+      attempt: 1,
+      elapsedMs: 0,
+      isRemoteHost,
+    });
+
+    const tickTimer = setInterval(() => {
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs >= 650) {
+        wokeUpEmitted = true;
+        emitProgress({
+          phase: "waking",
+          attempt: Math.max(1, attempt),
+          elapsedMs,
+          isRemoteHost,
+        });
+      }
+    }, 500);
+
+    try {
+      while (Date.now() - startedAt < maxWaitMs) {
+        if (options?.signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        attempt++;
+
+        const probeController = new AbortController();
+        const probeTimeout = setTimeout(
+          () => probeController.abort(),
+          isRemoteHost ? 10_000 : 2_000
+        );
+        const onOuterAbort = () => probeController.abort();
+        options?.signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+        try {
+          const res = await fetch(healthUrl, {
+            method: "GET",
+            cache: "no-store",
+            signal: probeController.signal,
+          });
+          clearTimeout(probeTimeout);
+          options?.signal?.removeEventListener("abort", onOuterAbort);
+
+          if (res.ok) {
+            let sigTurn = false;
+            try {
+              const json = (await res.json()) as { turnConfigured?: boolean };
+              sigTurn = Boolean(json.turnConfigured);
+            } catch {
+              // ignore malformed JSON
+            }
+            const webTurn = await checkWebAppTurnConfigured();
+            lastServerAwakeAt = Date.now();
+            lastSignallingTurnConfigured = sigTurn;
+            const elapsedMs = Date.now() - startedAt;
+            emitProgress({
+              phase: "ready",
+              attempt,
+              elapsedMs,
+              isRemoteHost,
+            });
+            return {
+              ok: true,
+              turnConfigured: sigTurn || webTurn,
+              wokeUp: wokeUpEmitted || elapsedMs >= 650,
+              elapsedMs,
+              isRemoteHost,
+            };
+          }
+        } catch (err) {
+          clearTimeout(probeTimeout);
+          options?.signal?.removeEventListener("abort", onOuterAbort);
+          if (options?.signal?.aborted) {
+            throw err;
+          }
+        }
+
+        if (Date.now() - startedAt >= maxWaitMs) {
+          break;
+        }
+        if (Date.now() - startedAt >= 650) {
+          wokeUpEmitted = true;
+          emitProgress({
+            phase: "waking",
+            attempt,
+            elapsedMs: Date.now() - startedAt,
+            isRemoteHost,
+          });
+        }
+        await new Promise((r) => setTimeout(r, isRemoteHost ? 1800 : 750));
+      }
+
+      const elapsedMs = Date.now() - startedAt;
+      emitProgress({
+        phase: "error",
+        attempt,
+        elapsedMs,
+        isRemoteHost,
+      });
+      return {
+        ok: false,
+        turnConfigured: Boolean(cachedWebTurnConfigured),
+        wokeUp: wokeUpEmitted,
+        elapsedMs,
+        isRemoteHost,
+        error: isRemoteHost
+          ? "The transfer server is taking longer than expected to wake up. Please try again."
+          : "Transfer server is not reachable right now.",
+      };
+    } finally {
+      clearInterval(tickTimer);
+      lastWakeProgress = null;
+    }
+  };
+
+  const promise = runWake().finally(() => {
+    if (inFlightWakePromise === promise) {
+      inFlightWakePromise = null;
+    }
+  });
+  inFlightWakePromise = promise;
+  return promise;
 }
 
 interface SessionCredentials {
@@ -185,7 +459,10 @@ export class SignallingClient {
     this.activeSession = creds;
   }
 
-  async connect(): Promise<void> {
+  async connect(options?: {
+    onWakeProgress?: (progress: WakeServerProgress) => void;
+    signal?: AbortSignal;
+  }): Promise<void> {
     if (this.destroyed) {
       throw new Error("SignallingClient has been destroyed");
     }
@@ -210,6 +487,24 @@ export class SignallingClient {
           ? err
           : new Error("Signalling server URL is not configured.");
       }
+
+      if (typeof window !== "undefined") {
+        const wakeRes = await wakeSignallingServer({
+          wsUrl: this.resolvedUrl,
+          onProgress: options?.onWakeProgress,
+          signal: options?.signal,
+        });
+        if (!wakeRes.ok) {
+          this.setStatus("error");
+          throw new Error(
+            wakeRes.error || "Unable to reach the transfer server."
+          );
+        }
+      }
+    }
+
+    if (this.destroyed) {
+      throw new Error("SignallingClient has been destroyed");
     }
 
     return new Promise<void>((resolve, reject) => {
@@ -350,6 +645,8 @@ export class SignallingClient {
     peerName?: string;
     password?: string;
     maxParticipants?: number;
+    onWakeProgress?: (progress: WakeServerProgress) => void;
+    signal?: AbortSignal;
   }): Promise<{
     roomId: string;
     joinToken: string;
@@ -361,7 +658,10 @@ export class SignallingClient {
     maxParticipants: number;
     maxAllowedParticipants: number;
   }> {
-    await this.connect();
+    await this.connect({
+      onWakeProgress: options?.onWakeProgress,
+      signal: options?.signal,
+    });
     return this.awaitResponse(
       () =>
         this.sendRaw({
@@ -373,7 +673,7 @@ export class SignallingClient {
             : {}),
         }),
       (m) => (m.type === "room-created" ? m : null),
-      10_000
+      15_000
     ).then((res) => {
       this.activeSession = {
         roomId: res.roomId,
@@ -405,13 +705,20 @@ export class SignallingClient {
 
   async getRoomInfo(
     roomId: string,
-    joinToken: string
+    joinToken: string,
+    options?: {
+      onWakeProgress?: (progress: WakeServerProgress) => void;
+      signal?: AbortSignal;
+    }
   ): Promise<Extract<ServerSignallingMessage, { type: "room-info" }>> {
-    await this.connect();
+    await this.connect({
+      onWakeProgress: options?.onWakeProgress,
+      signal: options?.signal,
+    });
     return this.awaitResponse(
       () => this.sendRaw({ type: "room-info", roomId, joinToken }),
       (m) => (m.type === "room-info" && m.roomId === roomId ? m : null),
-      10_000
+      15_000
     );
   }
 
@@ -421,8 +728,13 @@ export class SignallingClient {
     password?: string;
     peerName?: string;
     reconnectToken?: string;
+    onWakeProgress?: (progress: WakeServerProgress) => void;
+    signal?: AbortSignal;
   }): Promise<Extract<ServerSignallingMessage, { type: "room-joined" }>> {
-    await this.connect();
+    await this.connect({
+      onWakeProgress: params.onWakeProgress,
+      signal: params.signal,
+    });
     return this.awaitResponse(
       () =>
         this.sendRaw({
@@ -434,7 +746,7 @@ export class SignallingClient {
           reconnectToken: params.reconnectToken,
         }),
       (m) => (m.type === "room-joined" && m.roomId === params.roomId ? m : null),
-      12_000
+      15_000
     ).then((res) => {
       this.activeSession = {
         roomId: params.roomId,

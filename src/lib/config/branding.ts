@@ -24,7 +24,7 @@ export const DEVELOPER_BRANDING: DeveloperBranding = {
   appName: "DropLink",
   tagline: "Send files. Not uploads.",
   appDescription:
-    "Private peer-to-peer file transfers by Rohan Das. Stream large files directly across devices with WebRTC encryption and zero cloud storage.",
+    "Private peer-to-peer file transfers by Rohan Das. Files move between devices, not through a cloud drive.",
   creditText: "Built by Rohan Das",
   brandByline: "by Rohan Das",
   authorName: "Rohan Das",
