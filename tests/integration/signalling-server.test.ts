@@ -111,6 +111,61 @@ describe("Signalling WebSocket Server Integration", () => {
     );
   });
 
+  it("reports originAllowed on /health with CORS while still rejecting disallowed WS upgrades", async () => {
+    const restricted = createSignallingServer({
+      port: 0,
+      host: "127.0.0.1",
+      allowedOrigins: ["https://usedroplink.vercel.app"],
+      maxRoomParticipants: 10,
+      roomIdleTtlMs: 60_000,
+      roomMaxTtlMs: 120_000,
+      senderReconnectGraceMs: 30_000,
+      heartbeatIntervalMs: 15_000,
+      maxWsPayloadBytes: 65_536,
+      rateLimitConnectionsPerMin: 120,
+      rateLimitMessagesPer10s: 200,
+      turnUrls: [],
+      turnSharedSecret: "",
+      turnCredentialTtlSeconds: 3600,
+      turnStaticUsername: "",
+      turnStaticCredential: "",
+    });
+    const { port } = await restricted.start();
+    try {
+      const disallowedHealth = await fetch(`http://127.0.0.1:${port}/health`, {
+        headers: { Origin: "https://other.example.com" },
+      });
+      expect(disallowedHealth.status).toBe(200);
+      expect(disallowedHealth.headers.get("access-control-allow-origin")).toBe(
+        "https://other.example.com"
+      );
+      const disallowedJson = (await disallowedHealth.json()) as {
+        originAllowed?: boolean;
+      };
+      expect(disallowedJson.originAllowed).toBe(false);
+
+      const allowedHealth = await fetch(`http://127.0.0.1:${port}/health`, {
+        headers: { Origin: "https://usedroplink.vercel.app" },
+      });
+      const allowedJson = (await allowedHealth.json()) as {
+        originAllowed?: boolean;
+      };
+      expect(allowedJson.originAllowed).toBe(true);
+
+      await expect(
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
+            origin: "https://other.example.com",
+          });
+          ws.on("open", () => resolve("opened"));
+          ws.on("error", reject);
+        })
+      ).rejects.toThrow();
+    } finally {
+      await restricted.stop();
+    }
+  });
+
   it("handles room lifecycle, multi-peer capacity expansion, targeted signalling relay, TURN issuance, and rejects binary data", async () => {
     const host = await connectClient(wsUrl);
     const guest = await connectClient(wsUrl);

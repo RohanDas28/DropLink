@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -29,7 +29,8 @@ export interface ConnectionCheckState {
   network: CheckRowState;
   direct: CheckRowState;
   relay: CheckRowState;
-  advisory: string | null;
+  limitedStorage: boolean;
+  networkError: string | null;
 }
 
 const INITIAL_STATE: ConnectionCheckState = {
@@ -37,8 +38,39 @@ const INITIAL_STATE: ConnectionCheckState = {
   network: { value: "Checking...", tone: "checking" },
   direct: { value: "Checking...", tone: "checking" },
   relay: { value: "Checking...", tone: "checking" },
-  advisory: null,
+  limitedStorage: false,
+  networkError: null,
 };
+
+function computeAdvisory(
+  state: ConnectionCheckState,
+  hasLargeFiles: boolean
+): string | null {
+  if (state.network.value === "Offline") {
+    return "You appear to be offline. Connect to a network to start a transfer.";
+  }
+  if (state.browser.tone === "error") {
+    return "This browser does not support direct device-to-device transfers.";
+  }
+  if (state.network.tone === "error" && state.networkError) {
+    return state.networkError;
+  }
+  if (state.limitedStorage && hasLargeFiles) {
+    return "Private/restricted browsing limits large downloads. Use a standard HTTPS window for large files.";
+  }
+  if (
+    state.direct.tone === "warn" &&
+    state.relay.tone !== "checking" &&
+    state.relay.value !== "Configured" &&
+    hasLargeFiles
+  ) {
+    return "Your network may block direct connections between different networks, and no relay fallback is configured.";
+  }
+  if (state.network.tone === "warn" && state.networkError) {
+    return state.networkError;
+  }
+  return null;
+}
 
 export function ConnectionCheckCard({
   hasLargeFiles = false,
@@ -47,135 +79,222 @@ export function ConnectionCheckCard({
 }) {
   const [state, setState] = useState<ConnectionCheckState>(INITIAL_STATE);
   const [running, setRunning] = useState(false);
+  const runIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const advisory = useMemo(
+    () => computeAdvisory(state, hasLargeFiles),
+    [state, hasLargeFiles]
+  );
 
   const runChecks = useCallback(async (forceWakeCheck = false) => {
-    setRunning(true);
-    setState(INITIAL_STATE);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const runId = ++runIdRef.current;
+    const isCurrent = () =>
+      runId === runIdRef.current && !controller.signal.aborted;
 
     const prefs = loadUserPreferences();
     const online = typeof navigator !== "undefined" ? navigator.onLine : true;
 
-    // 1. Browser compatibility
-    const capsPromise = detectBrowserCapabilities().then((caps) => {
-      if (!caps.webRtcSupported || !caps.dataChannelSupported) {
-        return {
-          value: "Unsupported",
-          tone: "error" as CheckTone,
-          limitedStorage: false,
-        };
-      }
-      if (!caps.opfsSupported && !caps.fileSystemAccessSupported) {
-        return {
-          value: "Limited",
-          tone: "warn" as CheckTone,
-          limitedStorage: true,
-        };
-      }
-      return {
-        value: "Supported",
-        tone: "ok" as CheckTone,
-        limitedStorage: false,
-      };
+    setRunning(true);
+    setState({
+      browser: { value: "Checking...", tone: "checking" },
+      network: online
+        ? { value: "Checking...", tone: "checking" }
+        : { value: "Offline", tone: "error" },
+      direct: online
+        ? { value: "Checking...", tone: "checking" }
+        : { value: "Offline", tone: "error" },
+      relay: !prefs.tuning.allowTurnFallback
+        ? { value: "Disabled", tone: "warn" }
+        : online
+          ? { value: "Checking...", tone: "checking" }
+          : { value: "Offline", tone: "error" },
+      limitedStorage: false,
+      networkError: null,
     });
 
-    // 2. Direct connection check
-    const directPromise = online
-      ? runStunPreflightCheck(3000).then((res) => {
-          if (res.stunReachable && res.natTypeHint !== "symmetric-suspected") {
-            return { value: "Available", tone: "ok" as CheckTone, res };
-          }
-          if (res.stunReachable && res.natTypeHint === "symmetric-suspected") {
-            return { value: "May need relay", tone: "warn" as CheckTone, res };
-          }
-          if (res.hostCount > 0) {
-            return {
-              value: "Same network only",
-              tone: "warn" as CheckTone,
-              res,
-            };
-          }
-          return { value: "Restricted", tone: "warn" as CheckTone, res };
-        })
-      : Promise.resolve({
-          value: "Offline",
-          tone: "error" as CheckTone,
-          res: null,
-        });
+    // 1. Browser compatibility (resolves immediately, never waits on network/STUN)
+    const capsPromise = detectBrowserCapabilities()
+      .then((caps) => {
+        if (!isCurrent()) return;
+        if (!caps.webRtcSupported || !caps.dataChannelSupported) {
+          setState((prev) => ({
+            ...prev,
+            browser: { value: "Unsupported", tone: "error" },
+            limitedStorage: false,
+          }));
+          return;
+        }
+        if (!caps.opfsSupported && !caps.fileSystemAccessSupported) {
+          setState((prev) => ({
+            ...prev,
+            browser: { value: "Limited", tone: "warn" },
+            limitedStorage: true,
+          }));
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          browser: { value: "Supported", tone: "ok" },
+          limitedStorage: false,
+        }));
+      })
+      .catch(() => {
+        if (!isCurrent()) return;
+        setState((prev) => ({
+          ...prev,
+          browser: { value: "Limited", tone: "warn" },
+          limitedStorage: true,
+        }));
+      });
 
-    // 3. Network + Server wake check (proactively wakes sleeping Render instance)
-    const networkPromise = online
-      ? wakeSignallingServer({
-          forceCheck: forceWakeCheck,
-          onProgress: (p) => {
-            if (p.phase === "waking") {
-              setState((prev) => ({
-                ...prev,
-                network: {
-                  value: `Waking server (${Math.floor(p.elapsedMs / 1000)}s)...`,
-                  tone: "checking",
-                },
-              }));
-            }
-          },
-        }).then(async (sig) => {
-          const webTurn = sig.turnConfigured
-            ? true
-            : await checkWebAppTurnConfigured();
-          return { sig, turnConfigured: sig.turnConfigured || webTurn };
-        })
-      : Promise.resolve({ sig: null, turnConfigured: false });
-
-    const [browserRes, directRes, networkRes] = await Promise.all([
-      capsPromise,
-      directPromise,
-      networkPromise,
-    ]);
-
-    const networkRow: CheckRowState = !online
-      ? { value: "Offline", tone: "error" }
-      : networkRes.sig?.ok
-        ? { value: "Available", tone: "ok" }
-        : { value: "Server unavailable", tone: "warn" };
-
-    const relayRow: CheckRowState = !prefs.tuning.allowTurnFallback
-      ? { value: "Disabled", tone: "warn" }
-      : networkRes.turnConfigured
-        ? { value: "Configured", tone: "ok" }
-        : { value: "Not configured", tone: "warn" };
-
-    let advisory: string | null = null;
     if (!online) {
-      advisory = "You appear to be offline. Connect to a network to start a transfer.";
-    } else if (browserRes.tone === "error") {
-      advisory = "This browser does not support direct device-to-device transfers.";
-    } else if (browserRes.limitedStorage && hasLargeFiles) {
-      advisory =
-        "Private/restricted browsing limits large downloads. Use a standard HTTPS window for large files.";
-    } else if (
-      directRes.tone === "warn" &&
-      relayRow.value !== "Configured" &&
-      hasLargeFiles
-    ) {
-      advisory =
-        "Your network may block direct connections between different networks, and no relay fallback is configured.";
+      await capsPromise;
+      if (isCurrent()) setRunning(false);
+      return;
     }
 
-    setState({
-      browser: { value: browserRes.value, tone: browserRes.tone },
-      network: networkRow,
-      direct: { value: directRes.value, tone: directRes.tone },
-      relay: relayRow,
-      advisory,
-    });
-    setRunning(false);
-  }, [hasLargeFiles]);
+    // 2. Direct connection check (STUN preflight, updates independently)
+    const directPromise = runStunPreflightCheck(2600)
+      .then((res) => {
+        if (!isCurrent()) return;
+        let row: CheckRowState;
+        if (res.stunReachable && res.natTypeHint !== "symmetric-suspected") {
+          row = { value: "Available", tone: "ok" };
+        } else if (
+          res.stunReachable &&
+          res.natTypeHint === "symmetric-suspected"
+        ) {
+          row = { value: "May need relay", tone: "warn" };
+        } else if (res.hostCount > 0) {
+          row = { value: "Same network only", tone: "warn" };
+        } else {
+          row = { value: "Restricted", tone: "warn" };
+        }
+        setState((prev) => ({ ...prev, direct: row }));
+      })
+      .catch(() => {
+        if (!isCurrent()) return;
+        setState((prev) => ({
+          ...prev,
+          direct: { value: "Restricted", tone: "warn" },
+        }));
+      });
+
+    // 3. Signalling wake/health check + web TURN config check in parallel
+    let sigTurnConfigured = false;
+    let webTurnConfigured = false;
+
+    const sigPromise = wakeSignallingServer({
+      forceCheck: forceWakeCheck,
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (!isCurrent()) return;
+        if (p.phase === "waking") {
+          setState((prev) => ({
+            ...prev,
+            network: {
+              value: `Waking server (${Math.floor(p.elapsedMs / 1000)}s)...`,
+              tone: "checking",
+            },
+          }));
+        } else if (p.phase === "ready") {
+          setState((prev) => ({
+            ...prev,
+            network: { value: "Available", tone: "ok" },
+            networkError: null,
+          }));
+        }
+      },
+    })
+      .then((sig) => {
+        if (!isCurrent()) return;
+        sigTurnConfigured = sig.turnConfigured;
+        const networkRow: CheckRowState = sig.ok
+          ? { value: "Available", tone: "ok" }
+          : sig.originBlocked
+            ? { value: "Origin blocked", tone: "error" }
+            : { value: "Server unavailable", tone: "warn" };
+
+        setState((prev) => ({
+          ...prev,
+          network: networkRow,
+          networkError: sig.ok ? null : sig.error || null,
+          relay:
+            prefs.tuning.allowTurnFallback && sig.turnConfigured
+              ? { value: "Configured", tone: "ok" }
+              : prev.relay,
+        }));
+      })
+      .catch((err) => {
+        if (!isCurrent() || (err as Error).name === "AbortError") return;
+        const msg =
+          err instanceof Error ? err.message : "Transfer server unreachable.";
+        setState((prev) => ({
+          ...prev,
+          network: { value: "Server unavailable", tone: "warn" },
+          networkError: msg,
+        }));
+      });
+
+    const webTurnPromise = prefs.tuning.allowTurnFallback
+      ? checkWebAppTurnConfigured(forceWakeCheck)
+          .then((configured) => {
+            if (!isCurrent()) return;
+            webTurnConfigured = configured;
+            if (configured) {
+              setState((prev) => ({
+                ...prev,
+                relay: { value: "Configured", tone: "ok" },
+              }));
+            }
+          })
+          .catch(() => {
+            // ignore
+          })
+      : Promise.resolve();
+
+    const relayPromise = prefs.tuning.allowTurnFallback
+      ? Promise.allSettled([sigPromise, webTurnPromise]).then(() => {
+          if (!isCurrent()) return;
+          const configured = sigTurnConfigured || webTurnConfigured;
+          setState((prev) => ({
+            ...prev,
+            relay: configured
+              ? { value: "Configured", tone: "ok" }
+              : { value: "Not configured", tone: "warn" },
+          }));
+        })
+      : Promise.resolve();
+
+    await Promise.allSettled([
+      capsPromise,
+      directPromise,
+      sigPromise,
+      relayPromise,
+    ]);
+    if (isCurrent()) {
+      setRunning(false);
+    }
+  }, []);
+
+  const cancelChecks = useCallback(() => {
+    runIdRef.current++;
+    abortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       void runChecks(false);
     }, 50);
-    return () => clearTimeout(timer);
-  }, [runChecks]);
+    return () => {
+      clearTimeout(timer);
+      cancelChecks();
+    };
+  }, [runChecks, cancelChecks]);
 
   return (
     <section
@@ -206,10 +325,10 @@ export function ConnectionCheckCard({
         <CheckItem label="Relay fallback" state={state.relay} />
       </div>
 
-      {state.advisory && (
+      {advisory && (
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{state.advisory}</span>
+          <span>{advisory}</span>
         </div>
       )}
     </section>

@@ -162,9 +162,17 @@ export async function runStunPreflightCheck(
 
   return new Promise<StunPreflightResult>((resolve) => {
     let settled = false;
+    let srflxSettleTimer: ReturnType<typeof setTimeout> | null = null;
+    const baseKeySrflxCounts = new Map<string, number>();
+
     const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (srflxSettleTimer) {
+        clearTimeout(srflxSettleTimer);
+        srflxSettleTimer = null;
+      }
       pc.close();
       const summary = analyzer.getSummary();
       resolve({
@@ -181,20 +189,35 @@ export async function runStunPreflightCheck(
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) {
-        clearTimeout(timer);
         finish();
         return;
       }
       if (ev.candidate.candidate) {
         const parsed = analyzer.observeCandidate(ev.candidate.candidate);
-        if (parsed.type === "srflx") srflxCount++;
+        if (parsed.type === "srflx") {
+          srflxCount++;
+          if (!parsed.isIpv6) {
+            const baseKey = `${parsed.protocol}:${parsed.relatedAddress ?? "?"}:${parsed.relatedPort ?? "?"}`;
+            const nextCount = (baseKeySrflxCounts.get(baseKey) ?? 0) + 1;
+            baseKeySrflxCounts.set(baseKey, nextCount);
+            if (
+              analyzer.getSummary().natTypeHint === "symmetric-suspected" ||
+              nextCount >= 2
+            ) {
+              finish();
+              return;
+            }
+          }
+          if (!srflxSettleTimer) {
+            srflxSettleTimer = setTimeout(finish, Math.min(550, timeoutMs));
+          }
+        }
         if (parsed.type === "host") hostCount++;
       }
     };
 
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
         finish();
       }
     };
@@ -203,7 +226,6 @@ export async function runStunPreflightCheck(
       .createOffer()
       .then((offer) => pc.setLocalDescription(offer))
       .catch(() => {
-        clearTimeout(timer);
         finish();
       });
   });

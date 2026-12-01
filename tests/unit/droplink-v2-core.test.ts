@@ -155,6 +155,78 @@ describe("QR Code Generation & Signalling Server Wake-Up", () => {
     expect(result.isRemoteHost).toBe(true);
     expect(calls).toBe(2);
     expect(phases[0]).toBe("checking");
+    expect(phases).toContain("waking");
     expect(phases[phases.length - 1]).toBe("ready");
+  });
+
+  it("does not emit waking phase when an already-awake remote server responds immediately", async () => {
+    const phases: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ status: "ok", turnConfigured: false, originAllowed: true }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      )
+    );
+
+    const result = await wakeSignallingServer({
+      wsUrl: "wss://droplink-signal.onrender.com",
+      forceCheck: true,
+      onProgress: (p) => phases.push(p.phase),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.wokeUp).toBe(false);
+    expect(phases).toEqual(["checking", "ready"]);
+  });
+
+  it("fails fast without retrying 85s when originAllowed is false or health returns 404", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            turnConfigured: false,
+            originAllowed: false,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      })
+    );
+
+    const originBlocked = await wakeSignallingServer({
+      wsUrl: "wss://droplink-signal.onrender.com",
+      forceCheck: true,
+    });
+    expect(originBlocked.ok).toBe(false);
+    expect(originBlocked.originBlocked).toBe(true);
+    expect(calls).toBe(1);
+
+    calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        return new Response("Not found", { status: 404 });
+      })
+    );
+
+    const notFound = await wakeSignallingServer({
+      wsUrl: "wss://droplink-signal.onrender.com",
+      forceCheck: true,
+    });
+    expect(notFound.ok).toBe(false);
+    expect(calls).toBe(1);
   });
 });

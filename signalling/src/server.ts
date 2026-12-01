@@ -108,21 +108,29 @@ export function createSignallingServer(
   const httpServer = http.createServer(
     (req: IncomingMessage, res: ServerResponse) => {
       const origin = req.headers.origin;
-      if (origin && isOriginAllowed(origin, config.allowedOrigins)) {
+      const originAllowed = isOriginAllowed(origin, config.allowedOrigins);
+      const reqPath = req.url?.split("?")[0];
+
+      if (reqPath === "/health") {
+        // /health exposes no secrets or room data; allow CORS from any origin
+        // so browser diagnostics never stall in an opaque CORS retry loop while
+        // reporting `originAllowed` for WebSocket upgrade readiness.
+        res.setHeader("Access-Control-Allow-Origin", origin || "*");
+        if (origin) {
+          res.setHeader("Vary", "Origin");
+        }
+      } else if (origin && originAllowed) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
       }
 
-      const reqPath = req.url?.split("?")[0];
-
       if (
         req.method === "OPTIONS" &&
-        origin &&
-        isOriginAllowed(origin, config.allowedOrigins)
+        (reqPath === "/health" || (origin && originAllowed))
       ) {
         res.writeHead(204, {
           "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Allow-Headers": "Content-Type, Cache-Control, Pragma",
         });
         res.end();
         return;
@@ -149,6 +157,7 @@ export function createSignallingServer(
               config.turnUrls.length > 0 &&
               (Boolean(config.turnSharedSecret) ||
                 Boolean(config.turnStaticUsername)),
+            originAllowed: origin ? originAllowed : true,
             uptimeSec: Math.floor(process.uptime()),
           })
         );
