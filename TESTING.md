@@ -38,7 +38,7 @@ Execute these tests between Computer A (Airtel broadband) and Computer B (Tata P
 | **1. Direct / STUN P2P** | Connect Airtel PC and Tata Play PC without VPN. | Status reaches `Direct connection established`; badge shows `Direct P2P` or `STUN-assisted P2P`; diagnostics shows valid ICE candidate pair & RTT. |
 | **2. Symmetric NAT / Firewall** | Connect behind strict router/mobile hotspot or block UDP on one peer. | Direct attempt times out → ICE restart triggers → escalates to `TURN relay active` (if TURN configured) with amber bandwidth warning banner, OR shows actionable Symmetric NAT failure message if TURN unconfigured. |
 | **3. Browser Refresh** | Refresh sender or receiver tab mid-session. | `sessionStorage` reconnect token reclaims slot; WebRTC renegotiates; transfer resumes from missing chunks. |
-| **4. Sender / Receiver Disconnect** | Disconnect Wi-Fi for 15–30s or click **End Session**. | Transient drop moves transfers to `Reconnecting` and resumes on reconnect; **End Session** closes room immediately and blocks new joins. |
+| **4. Sender / Receiver Disconnect** | Disconnect Wi-Fi for 15-30s or click **End Session**. | Transient drop moves transfers to `Reconnecting` and resumes on reconnect; **End Session** closes room immediately and blocks new joins. |
 
 ### Large File & Reliability Matrix
 | Test Case | Target File | Expected Result |

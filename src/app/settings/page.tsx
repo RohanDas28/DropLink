@@ -6,12 +6,15 @@ import {
   Check,
   CheckCircle2,
   Dices,
+  ExternalLink,
   HardDrive,
   Settings as SettingsIcon,
   Sliders,
 } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
 import { PeerSigil } from "@/components/PeerSigil";
 import { ThemedSelect, ThemedSwitch } from "@/components/ThemedControls";
+import { DEVELOPER_BRANDING } from "@/lib/config/branding";
 import { getPeerSigilForName } from "@/lib/identity/wizard-identities";
 import {
   detectBrowserCapabilities,
@@ -263,6 +266,37 @@ export default function SettingsPage() {
             {preflight.natTypeHint} ({preflight.durationMs} ms)
           </div>
         )}
+      </div>
+
+      {/* Creator & Personal Brand Card */}
+      <div className="droplink-card animate-fade-up flex flex-col justify-between gap-4 rounded-2xl p-5 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-3.5">
+          <BrandLogo size="lg" />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {DEVELOPER_BRANDING.appName}
+              </h2>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-[#4ade80]">
+                {DEVELOPER_BRANDING.brandByline}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-600 dark:text-[#8ba396]">
+              Direct WebRTC mesh file transfers with zero cloud storage.
+            </p>
+          </div>
+        </div>
+
+        <a
+          href={DEVELOPER_BRANDING.portfolioUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open Rohan Das homepage"
+          className="btn-ghost-pill inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-emerald-700 dark:text-[#4ade80]"
+        >
+          <span>{DEVELOPER_BRANDING.domainLabel}</span>
+          <ExternalLink className="h-3.5 w-3.5" />
+        </a>
       </div>
     </div>
   );

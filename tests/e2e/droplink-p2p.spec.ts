@@ -365,12 +365,55 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     // Verify D2/DTLS top badge removed, footer branding & top-right theme toggle present
     await expect(page.getByText("DTLS", { exact: true })).toHaveCount(0);
     await expect(page.getByText("D2", { exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Rohan Das creator profile" })
+    ).toHaveAttribute("href", "https://rohandas28.github.io/");
+    await expect(
+      page.getByRole("link", { name: "DropLink creator homepage" })
+    ).toHaveAttribute("href", "https://rohandas28.github.io/");
     await expect(page.getByText("Built by Rohan Das")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Portfolio" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Portfolio" })).toHaveAttribute(
+      "href",
+      "https://rohandas28.github.io/"
+    );
     await expect(page.getByRole("link", { name: "GitHub" })).toBeVisible();
     await expect(page.getByRole("link", { name: "YouTube" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Website" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Website" })).toHaveAttribute(
+      "href",
+      "https://rohandas28.github.io/"
+    );
     await expect(page.getByTestId("theme-toggle-btn")).toBeVisible();
+
+    // Verify custom DropLink logo, manifest, favicon, OG & Twitter meta tags
+    const logoLoaded = await page
+      .getByAltText("DropLink logo")
+      .first()
+      .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
+    expect(logoLoaded).toBe(true);
+
+    const ogImageContent = await page
+      .locator('meta[property="og:image"]')
+      .getAttribute("content");
+    const twitterImageContent = await page
+      .locator('meta[name="twitter:image"]')
+      .getAttribute("content");
+    const manifestHref = await page
+      .locator('link[rel="manifest"]')
+      .getAttribute("href");
+    expect(ogImageContent).toContain("/opengraph-image.png");
+    expect(twitterImageContent).toContain("/twitter-image.png");
+    expect(manifestHref).toContain("/manifest.webmanifest");
+
+    for (const assetUrl of [
+      "/brand/droplink-logo.png",
+      "/brand/og-image.png",
+      "/brand/twitter-image.png",
+      "/opengraph-image.png",
+      "/twitter-image.png",
+    ]) {
+      const res = await page.request.get(assetUrl);
+      expect(res.status(), assetUrl).toBe(200);
+    }
 
     const fullBleedWidth = await page.evaluate(
       () => document.documentElement.clientWidth

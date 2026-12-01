@@ -146,7 +146,7 @@ export function DiagnosticsPanel({
                   ? `${diagnostics.dcPingRttMs} ms (DC)`
                   : diagnostics.rttMs !== null
                     ? `${diagnostics.rttMs} ms (ICE)`
-                    : "—"
+                    : "-"
               }
             />
             <MetricBox
@@ -158,12 +158,12 @@ export function DiagnosticsPanel({
               value={
                 diagnostics.etaSeconds !== null
                   ? formatEta(diagnostics.etaSeconds)
-                  : "—"
+                  : "-"
               }
             />
             <MetricBox
               label="Buffer / Max Msg"
-              value={`${formatBytes(diagnostics.dataChannelBufferedAmount)} / ${diagnostics.sctpMaxMessageSize ? formatBytes(diagnostics.sctpMaxMessageSize) : "—"}`}
+              value={`${formatBytes(diagnostics.dataChannelBufferedAmount)} / ${diagnostics.sctpMaxMessageSize ? formatBytes(diagnostics.sctpMaxMessageSize) : "-"}`}
             />
             <MetricBox
               label="Reconnect / Restart"
@@ -290,7 +290,7 @@ export function DiagnosticsPanel({
             </div>
             <div className="max-h-40 overflow-y-auto rounded-xl bg-slate-900 p-3 font-mono text-[11px] text-slate-200 dark:bg-[#040806]">
               {logs.length === 0 ? (
-                <div className="text-slate-500">—</div>
+                <div className="text-slate-500">-</div>
               ) : (
                 logs.slice(-40).map((entry) => (
                   <div key={entry.id} className="leading-relaxed">

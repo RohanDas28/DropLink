@@ -759,7 +759,7 @@ export class TransferManager {
               pickerErr.name === "AbortError"
             ) {
               throw new Error(
-                "Save dialog cancelled — click Download to choose where to save."
+                "Save dialog cancelled. Click Download to choose where to save."
               );
             }
             if (!caps.opfsSupported) {

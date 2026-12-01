@@ -810,7 +810,7 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
 
       {joined && !roomClosedReason && (
         <>
-          {/* Incoming Downloads Section — always clearly visible on receiving PCs */}
+          {/* Incoming Downloads Section - always clearly visible on receiving PCs */}
           <section
             data-testid="incoming-downloads-section"
             className="droplink-card animate-fade-up space-y-3 rounded-2xl p-4 sm:p-5"

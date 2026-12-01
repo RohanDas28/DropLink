@@ -4,7 +4,6 @@ import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  ArrowLeftRight,
   Bell,
   Download,
   ExternalLink,
@@ -19,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
 import { DEVELOPER_BRANDING } from "@/lib/config/branding";
 
 function subscribeTheme(callback: () => void): () => void {
@@ -95,12 +95,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           onClick={() => setMobileMenuOpen(false)}
           className="group flex items-center gap-3 px-2"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#4ade80] to-[#22c55e] text-[#05140b] shadow-lg shadow-emerald-500/25 transition-transform duration-300 group-hover:scale-105">
-            <ArrowLeftRight className="h-4 w-4 stroke-[2.5] transition-transform duration-300 group-hover:rotate-180" />
-          </span>
-          <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-            DropLink
-          </span>
+          <BrandLogo
+            size="md"
+            priority
+            className="transition-transform duration-300 group-hover:scale-105"
+          />
+          <div className="min-w-0 leading-tight">
+            <span className="block text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+              {DEVELOPER_BRANDING.appName}
+            </span>
+            <span className="block text-[11px] font-medium text-emerald-700 dark:text-[#4ade80]">
+              {DEVELOPER_BRANDING.brandByline}
+            </span>
+          </div>
         </Link>
 
         {/* Primary Nav */}
@@ -162,6 +169,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
+      </div>
+
+      {/* Personal Creator Card */}
+      <div className="mt-auto pt-4">
+        <a
+          href={DEVELOPER_BRANDING.portfolioUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Rohan Das creator profile"
+          className="group block rounded-2xl border border-slate-200/80 bg-white/65 p-3 transition-all duration-200 hover:border-emerald-500/40 hover:bg-emerald-500/[0.06] dark:border-white/[0.07] dark:bg-white/[0.02] dark:hover:border-[#4ade80]/30 dark:hover:bg-[#4ade80]/[0.05]"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-xs font-bold tracking-tight text-emerald-700 ring-1 ring-emerald-500/25 dark:bg-[#4ade80]/15 dark:text-[#4ade80] dark:ring-[#4ade80]/25">
+              RD
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                {DEVELOPER_BRANDING.authorName}
+              </div>
+              <div className="truncate text-[11px] font-medium text-emerald-700 transition-colors group-hover:text-emerald-600 dark:text-[#4ade80]">
+                {DEVELOPER_BRANDING.domainLabel}
+              </div>
+            </div>
+            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-emerald-600 dark:group-hover:text-[#4ade80]" />
+          </div>
+        </a>
       </div>
     </div>
   );
@@ -248,10 +281,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               href="/"
               className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#4ade80] text-[#05140b]">
-                <ArrowLeftRight className="h-3.5 w-3.5 stroke-[2.4]" />
-              </span>
-              DropLink
+              <BrandLogo size="sm" />
+              <span>{DEVELOPER_BRANDING.appName}</span>
             </Link>
           </div>
 
@@ -318,9 +349,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Subtle Developer Credit Footer */}
         <footer className="relative z-10 border-t border-slate-200/70 px-4 py-3 text-xs text-slate-500 dark:border-white/[0.06] dark:text-[#7a9184] sm:px-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-slate-600 dark:text-[#96ada0]">
-              {DEVELOPER_BRANDING.creditText}
-            </span>
+            <div className="inline-flex items-center gap-2">
+              <BrandLogo size="xs" />
+              <span className="font-medium text-slate-600 dark:text-[#96ada0]">
+                {DEVELOPER_BRANDING.creditText}
+              </span>
+            </div>
             <div className="flex flex-wrap items-center gap-3.5">
               {footerLinks.map((item) => (
                 <a

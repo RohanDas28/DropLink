@@ -2,7 +2,7 @@
   "name": "droplink",
   "version": "1.0.0",
   "private": true,
-  "description": "DropLink — Private, reliable peer-to-peer large file transfer over WebRTC DataChannels",
+  "description": "DropLink | Private, reliable peer-to-peer large file transfer over WebRTC DataChannels",
   "scripts": {
     "dev": "concurrently -k -n web,signal -c cyan,magenta \"npm run dev:web\" \"npm run dev:signalling\"",
     "dev:web": "next dev --port 3000",

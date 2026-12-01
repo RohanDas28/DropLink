@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { SignallingClient } from "@/lib/signalling/client";
+import { DEVELOPER_BRANDING } from "@/lib/config/branding";
 import {
   loadUserPreferences,
   randomizePeerDisplayName,
@@ -23,6 +24,7 @@ import {
 import { setPendingRoomFiles } from "@/lib/transfer/pending-files";
 import { formatBytes } from "@/lib/utils/format";
 import { DiagnosticLogger } from "@/lib/utils/logger";
+import { BrandLogo } from "./BrandLogo";
 import { FileDropzone } from "./FileDropzone";
 import { PeerSigil } from "./PeerSigil";
 import { ThemedSelect } from "./ThemedControls";
@@ -250,6 +252,27 @@ export function DropLinkDashboard({
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center py-4 sm:py-8">
       <div className="animate-fade-up text-center">
+        <div className="mb-4 flex justify-center">
+          <a
+            href={DEVELOPER_BRANDING.portfolioUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="DropLink creator homepage"
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/[0.07] px-3 py-1 text-xs font-medium text-slate-700 transition hover:border-emerald-500/45 hover:bg-emerald-500/[0.12] dark:border-[#4ade80]/25 dark:bg-[#4ade80]/[0.06] dark:text-[#c7ddd1]"
+          >
+            <BrandLogo size="xs" />
+            <span>
+              <strong className="font-semibold text-slate-900 dark:text-white">
+                {DEVELOPER_BRANDING.appName}
+              </strong>{" "}
+              {DEVELOPER_BRANDING.brandByline}
+            </span>
+            <span className="text-slate-400 dark:text-[#6f8579]">|</span>
+            <span className="font-semibold text-emerald-700 dark:text-[#4ade80]">
+              {DEVELOPER_BRANDING.domainLabel}
+            </span>
+          </a>
+        </div>
         <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-5xl">
           Send files.{" "}
           <span className="text-emerald-600 dark:text-[#4ade80]">
