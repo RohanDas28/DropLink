@@ -1,0 +1,141 @@
+import type { ReceiverStorageMode } from "../types/droplink";
+
+export interface BrowserCapabilities {
+  webRtcSupported: boolean;
+  dataChannelSupported: boolean;
+  fileSystemAccessSupported: boolean;
+  opfsSupported: boolean;
+  indexedDbSupported: boolean;
+  estimatedQuotaBytes: number | null;
+  estimatedUsageBytes: number | null;
+  estimatedAvailableBytes: number | null;
+  browserName: string;
+}
+
+export const SAFE_MEMORY_FALLBACK_MAX_BYTES = 256 * 1024 * 1024; // 256 MB cap
+
+function detectBrowserName(): string {
+  if (typeof navigator === "undefined") return "Server";
+  const ua = navigator.userAgent;
+  if (ua.includes("Edg/")) return "Microsoft Edge";
+  if (ua.includes("Firefox/")) return "Mozilla Firefox";
+  if (ua.includes("Chrome/")) return "Google Chrome";
+  if (ua.includes("Safari/")) return "Safari";
+  return "Modern Browser";
+}
+
+export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> {
+  if (typeof window === "undefined") {
+    return {
+      webRtcSupported: false,
+      dataChannelSupported: false,
+      fileSystemAccessSupported: false,
+      opfsSupported: false,
+      indexedDbSupported: false,
+      estimatedQuotaBytes: null,
+      estimatedUsageBytes: null,
+      estimatedAvailableBytes: null,
+      browserName: "Server",
+    };
+  }
+
+  const webRtcSupported = typeof RTCPeerConnection !== "undefined";
+  const dataChannelSupported =
+    webRtcSupported &&
+    typeof RTCDataChannel !== "undefined" &&
+    "createDataChannel" in RTCPeerConnection.prototype;
+
+  const fileSystemAccessSupported =
+    typeof (window as Window & { showSaveFilePicker?: unknown })
+      .showSaveFilePicker === "function";
+
+  let opfsSupported = false;
+  let estimatedQuotaBytes: number | null = null;
+  let estimatedUsageBytes: number | null = null;
+  let estimatedAvailableBytes: number | null = null;
+
+  if (navigator.storage) {
+    opfsSupported = typeof navigator.storage.getDirectory === "function";
+    if (typeof navigator.storage.estimate === "function") {
+      try {
+        const est = await navigator.storage.estimate();
+        if (typeof est.quota === "number") estimatedQuotaBytes = est.quota;
+        if (typeof est.usage === "number") estimatedUsageBytes = est.usage;
+        if (
+          estimatedQuotaBytes !== null &&
+          estimatedUsageBytes !== null
+        ) {
+          estimatedAvailableBytes = Math.max(
+            0,
+            estimatedQuotaBytes - estimatedUsageBytes
+          );
+        }
+      } catch {
+        // ignore quota read failures
+      }
+    }
+  }
+
+  const indexedDbSupported = typeof indexedDB !== "undefined";
+
+  return {
+    webRtcSupported,
+    dataChannelSupported,
+    fileSystemAccessSupported,
+    opfsSupported,
+    indexedDbSupported,
+    estimatedQuotaBytes,
+    estimatedUsageBytes,
+    estimatedAvailableBytes,
+    browserName: detectBrowserName(),
+  };
+}
+
+export function selectReceiverStorageMode(
+  caps: BrowserCapabilities,
+  fileSize: number
+): {
+  mode: ReceiverStorageMode;
+  warning: string | null;
+  error: string | null;
+} {
+  if (caps.fileSystemAccessSupported) {
+    return { mode: "file-system-access", warning: null, error: null };
+  }
+
+  if (caps.opfsSupported) {
+    if (
+      caps.estimatedAvailableBytes !== null &&
+      fileSize > caps.estimatedAvailableBytes
+    ) {
+      return {
+        mode: "opfs-worker",
+        warning:
+          "Browser OPFS quota may be smaller than this file. For 20 GB+ files on Windows, Google Chrome or Microsoft Edge with direct disk save (File System Access API) is recommended.",
+        error: null,
+      };
+    }
+    return {
+      mode: "opfs-worker",
+      warning:
+        "Using Origin Private File System (OPFS) disk staging because direct Save File Picker is unavailable in this browser. Your browser will export the finished file to Downloads when transfer completes.",
+      error: null,
+    };
+  }
+
+  if (fileSize <= SAFE_MEMORY_FALLBACK_MAX_BYTES) {
+    return {
+      mode: "memory-fallback",
+      warning:
+        "This browser lacks streaming disk APIs (or is in Private/Incognito mode). Persistent resume across browser restarts is unavailable for this transfer.",
+      error: null,
+    };
+  }
+
+  return {
+    mode: "unsupported",
+    warning: null,
+    error:
+      "Cannot safely receive a file larger than 256 MB without disk streaming support. Please open DropLink in a standard (non-Incognito) Google Chrome, Microsoft Edge, or Mozilla Firefox window.",
+  };
+}

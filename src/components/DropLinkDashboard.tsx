@@ -1,0 +1,370 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowRight,
+  Download,
+  Hash,
+  Laptop,
+  Link2,
+  Lock,
+  Send,
+  Users,
+  X,
+} from "lucide-react";
+import { SignallingClient } from "@/lib/signalling/client";
+import { loadUserPreferences } from "@/lib/storage/preferences";
+import { setPendingRoomFiles } from "@/lib/transfer/pending-files";
+import { formatBytes } from "@/lib/utils/format";
+import { DiagnosticLogger } from "@/lib/utils/logger";
+import { FileDropzone } from "./FileDropzone";
+
+export function parseDropLinkInput(rawInput: string): {
+  roomId: string;
+  joinToken: string;
+} | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  try {
+    const url = new URL(trimmed);
+    const match = url.pathname.match(/\/room\/([A-Za-z0-9_-]+)/);
+    const roomId = match?.[1] || "";
+    const hashParams = new URLSearchParams(
+      url.hash.startsWith("#") ? url.hash.slice(1) : url.hash
+    );
+    const token = hashParams.get("t") || url.searchParams.get("t") || "";
+    if (roomId && token) {
+      return { roomId, joinToken: token };
+    }
+  } catch {
+    // not a URL
+  }
+  return null;
+}
+
+export function DropLinkDashboard({
+  initialMode = "home",
+}: {
+  initialMode?: "home" | "send" | "join";
+}) {
+  const router = useRouter();
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [peerName, setPeerName] = useState("My Computer");
+  const [password, setPassword] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const [joinLinkInput, setJoinLinkInput] = useState("");
+  const [joinRoomIdInput, setJoinRoomIdInput] = useState("");
+  const [joinTokenInput, setJoinTokenInput] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const prefs = loadUserPreferences();
+    if (prefs.displayName) {
+      queueMicrotask(() => setPeerName(prefs.displayName));
+    }
+  }, []);
+
+  const totalBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
+
+  const handleFilesAdded = (files: File[]) => {
+    setSelectedFiles((prev) => [...prev, ...files]);
+    setCreateError(null);
+  };
+
+  const removeFile = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleCreateTransfer = async () => {
+    if (creating) return;
+    setCreating(true);
+    setCreateError(null);
+    const logger = new DiagnosticLogger(50);
+    const signalling = new SignallingClient(logger);
+
+    try {
+      const created = await signalling.createRoom({
+        peerName: peerName.trim() || "Sender",
+        password: password || undefined,
+      });
+
+      try {
+        sessionStorage.setItem(
+          `droplink-session:${created.roomId}`,
+          JSON.stringify({
+            roomId: created.roomId,
+            joinToken: created.joinToken,
+            reconnectToken: created.reconnectToken,
+            role: "host",
+            peerName: peerName.trim() || "Sender",
+            password: password || undefined,
+          })
+        );
+      } catch {
+        // ignore storage restrictions
+      }
+
+      if (selectedFiles.length > 0) {
+        setPendingRoomFiles(created.roomId, {
+          files: selectedFiles,
+          peerName: peerName.trim() || "Sender",
+          password: password || undefined,
+        });
+      }
+
+      signalling.destroy();
+      router.push(`/room/${created.roomId}#t=${created.joinToken}`);
+    } catch (err) {
+      signalling.destroy();
+      setCreateError(
+        err instanceof Error
+          ? `Signalling unreachable: ${err.message}`
+          : "Failed to create room."
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleJoinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setJoinError(null);
+
+    if (joinLinkInput.trim()) {
+      const parsed = parseDropLinkInput(joinLinkInput);
+      if (!parsed) {
+        setJoinError("Invalid DropLink URL");
+        return;
+      }
+      router.push(`/room/${parsed.roomId}#t=${parsed.joinToken}`);
+      return;
+    }
+
+    if (joinRoomIdInput.trim() && joinTokenInput.trim()) {
+      router.push(
+        `/room/${joinRoomIdInput.trim()}#t=${joinTokenInput.trim()}`
+      );
+      return;
+    }
+
+    setJoinError("Paste a DropLink URL or enter Room ID and Access token");
+  };
+
+  if (initialMode === "join") {
+    return (
+      <div className="mx-auto w-full max-w-3xl flex-1 py-4 sm:py-6">
+        <div className="animate-fade-up mb-6">
+          <div className="flex items-center gap-2.5">
+            <Users className="h-6 w-6 text-emerald-600 dark:text-[#4ade80]" />
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              Join Transfer
+            </h1>
+          </div>
+          <p className="mt-1.5 text-sm text-slate-600 dark:text-[#8ba396]">
+            Join a room to send or receive files with a link and access token.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleJoinSubmit}
+          className="droplink-card animate-fade-up space-y-4 rounded-2xl p-5 sm:p-6"
+        >
+          <div className="droplink-input flex items-center gap-3 rounded-xl px-4 py-3">
+            <Link2 className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
+            <input
+              type="text"
+              value={joinLinkInput}
+              onChange={(e) => setJoinLinkInput(e.target.value)}
+              placeholder="Paste DropLink URL (e.g. https://...)"
+              className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579]"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="droplink-input flex items-center gap-3 rounded-xl px-4 py-3">
+              <Hash className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
+              <input
+                type="text"
+                value={joinRoomIdInput}
+                onChange={(e) => setJoinRoomIdInput(e.target.value)}
+                placeholder="Room ID"
+                className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579]"
+              />
+            </div>
+            <div className="droplink-input flex items-center gap-3 rounded-xl px-4 py-3">
+              <Lock className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
+              <input
+                type="text"
+                value={joinTokenInput}
+                onChange={(e) => setJoinTokenInput(e.target.value)}
+                placeholder="Access token"
+                className="w-full bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579]"
+              />
+            </div>
+          </div>
+
+          {joinError && (
+            <p className="text-xs font-medium text-rose-500">{joinError}</p>
+          )}
+
+          <div className="pt-1">
+            <button
+              type="submit"
+              className="btn-emerald group inline-flex items-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold"
+            >
+              Join
+              <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center py-4 sm:py-8">
+      <div className="animate-fade-up text-center">
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-5xl">
+          Send files.{" "}
+          <span className="text-emerald-600 dark:text-[#4ade80]">
+            Not uploads.
+          </span>
+        </h1>
+        <p className="mt-2.5 text-sm text-slate-600 dark:text-[#8ba396] sm:text-base">
+          Private peer-to-peer transfers with no cloud storage.
+        </p>
+
+        {/* Action Pills */}
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              document
+                .getElementById("send-dropzone")
+                ?.scrollIntoView({ behavior: "smooth" });
+            }}
+            className="btn-emerald inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold sm:text-sm"
+          >
+            <Send className="h-3.5 w-3.5" />
+            Send Files
+          </button>
+
+          <Link
+            href="/receive"
+            className="btn-ghost-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 sm:text-sm"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Receive Files
+          </Link>
+
+          <Link
+            href="/join"
+            className="btn-ghost-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 sm:text-sm"
+          >
+            <Users className="h-3.5 w-3.5" />
+            Join Transfer
+          </Link>
+        </div>
+      </div>
+
+      {/* Main Dropzone */}
+      <div id="send-dropzone" className="animate-fade-up mt-8">
+        <FileDropzone onFilesSelected={handleFilesAdded} />
+      </div>
+
+      {/* Staged File Pills */}
+      {selectedFiles.length > 0 && (
+        <div className="animate-fade-up mt-4 space-y-2">
+          <div className="flex items-center justify-between px-1 text-xs font-medium text-slate-600 dark:text-[#8ba396]">
+            <span className="tabular-nums">
+              {selectedFiles.length}{" "}
+              {selectedFiles.length === 1 ? "file" : "files"} ·{" "}
+              {formatBytes(totalBytes)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedFiles([])}
+              className="font-medium transition hover:text-rose-500"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {selectedFiles.map((file, idx) => (
+              <div
+                key={`${file.name}-${file.size}-${idx}`}
+                className="inline-flex max-w-full items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/[0.08] py-1 pl-3 pr-2 text-xs"
+              >
+                <span className="max-w-[200px] truncate font-medium text-slate-900 dark:text-white">
+                  {file.name}
+                </span>
+                <span className="tabular-nums text-slate-500 dark:text-[#8ba396]">
+                  {formatBytes(file.size)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeFile(idx)}
+                  aria-label={`Remove ${file.name}`}
+                  className="rounded-full p-0.5 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-400"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom 3-Column Control Row */}
+      <div className="animate-fade-up mt-4 grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
+        <div className="droplink-input flex items-center gap-2.5 rounded-full px-4 py-2.5">
+          <Laptop className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
+          <input
+            type="text"
+            aria-label="Your Display Name"
+            value={peerName}
+            onChange={(e) => setPeerName(e.target.value)}
+            maxLength={64}
+            placeholder="My Computer"
+            className="w-full bg-transparent text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579] sm:text-sm"
+          />
+        </div>
+
+        <div className="droplink-input flex items-center gap-2.5 rounded-full px-4 py-2.5">
+          <Lock className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
+          <input
+            type="password"
+            aria-label="Optional Session Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            maxLength={128}
+            placeholder="Link-token only"
+            className="w-full bg-transparent text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579] sm:text-sm"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleCreateTransfer()}
+          disabled={creating}
+          data-testid="create-transfer-btn"
+          className="btn-emerald group inline-flex items-center justify-center gap-2 rounded-full px-6 py-2.5 text-xs font-semibold disabled:opacity-60 sm:text-sm"
+        >
+          {creating ? "Creating..." : "Create Transfer"}
+          <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+        </button>
+      </div>
+
+      {createError && (
+        <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs font-medium text-rose-600 dark:text-rose-300">
+          {createError}
+        </div>
+      )}
+    </div>
+  );
+}

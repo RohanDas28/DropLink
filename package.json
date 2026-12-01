@@ -1,0 +1,44 @@
+{
+  "name": "droplink",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DropLink — Private, reliable peer-to-peer large file transfer over WebRTC DataChannels",
+  "scripts": {
+    "dev": "concurrently -k -n web,signal -c cyan,magenta \"npm run dev:web\" \"npm run dev:signalling\"",
+    "dev:web": "next dev --port 3000",
+    "dev:signalling": "npm --prefix signalling run dev",
+    "build": "next build",
+    "build:signalling": "npm --prefix signalling run build",
+    "build:all": "npm run build && npm run build:signalling",
+    "start": "next start",
+    "start:signalling": "npm --prefix signalling run start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit && npm --prefix signalling run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "lucide-react": "^1.84.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@next/eslint-plugin-next": "^16.4.6",
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/ws": "^8.18.1",
+    "concurrently": "^10.0.7",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "^16.4.6",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.0",
+    "ws": "^8.23.1"
+  }
+}
