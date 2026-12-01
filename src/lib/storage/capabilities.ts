@@ -93,34 +93,48 @@ export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> 
 
 export function selectReceiverStorageMode(
   caps: BrowserCapabilities,
-  fileSize: number
+  fileSize: number,
+  options?: { preferDirectSavePicker?: boolean }
 ): {
   mode: ReceiverStorageMode;
   warning: string | null;
   error: string | null;
 } {
-  if (caps.fileSystemAccessSupported) {
+  // Optional direct Save-As picker mode (bypasses browser Ctrl+J Downloads manager)
+  if (options?.preferDirectSavePicker && caps.fileSystemAccessSupported) {
     return { mode: "file-system-access", warning: null, error: null };
   }
 
+  // Default: stream crash-safely to disk in OPFS and export via Browser Downloads (Ctrl+J)
   if (caps.opfsSupported) {
     if (
       caps.estimatedAvailableBytes !== null &&
       fileSize > caps.estimatedAvailableBytes
     ) {
+      if (caps.fileSystemAccessSupported) {
+        return {
+          mode: "file-system-access",
+          warning:
+            "File exceeds browser Downloads staging quota; choose a destination folder directly on disk.",
+          error: null,
+        };
+      }
       return {
         mode: "opfs-worker",
         warning:
-          "Browser OPFS quota may be smaller than this file. For 20 GB+ files on Windows, Google Chrome or Microsoft Edge with direct disk save (File System Access API) is recommended.",
+          "Browser OPFS quota may be smaller than this file. For 20 GB+ files on Windows, enable Direct Save-As Picker in Settings (Chrome/Edge).",
         error: null,
       };
     }
     return {
       mode: "opfs-worker",
-      warning:
-        "Using Origin Private File System (OPFS) disk staging because direct Save File Picker is unavailable in this browser. Your browser will export the finished file to Downloads when transfer completes.",
+      warning: null,
       error: null,
     };
+  }
+
+  if (caps.fileSystemAccessSupported) {
+    return { mode: "file-system-access", warning: null, error: null };
   }
 
   if (fileSize <= SAFE_MEMORY_FALLBACK_MAX_BYTES) {
@@ -136,6 +150,6 @@ export function selectReceiverStorageMode(
     mode: "unsupported",
     warning: null,
     error:
-      "Cannot safely receive a file larger than 256 MB without disk streaming support. Please open DropLink in a standard (non-Incognito) Google Chrome, Microsoft Edge, or Mozilla Firefox window.",
+      "Cannot safely receive a file larger than 256 MB without disk streaming support. Please open DropLink in a standard (non-Incognito) HTTPS or localhost Google Chrome, Microsoft Edge, or Mozilla Firefox window.",
   };
 }

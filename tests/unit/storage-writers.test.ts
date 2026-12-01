@@ -77,6 +77,14 @@ describe("Receiver Storage Modes & Disk Writers", () => {
       browserName: "Google Chrome",
     };
     expect(selectReceiverStorageMode(chromeCaps, 50 * 1024 ** 3).mode).toBe(
+      "opfs-worker"
+    );
+    expect(
+      selectReceiverStorageMode(chromeCaps, 50 * 1024 ** 3, {
+        preferDirectSavePicker: true,
+      }).mode
+    ).toBe("file-system-access");
+    expect(selectReceiverStorageMode(chromeCaps, 150 * 1024 ** 3).mode).toBe(
       "file-system-access"
     );
 

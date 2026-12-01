@@ -22,6 +22,7 @@ import {
   formatEta,
   formatSpeedMBps,
 } from "@/lib/utils/format";
+import { PeerSigil } from "./PeerSigil";
 
 function MediaIcon({ name }: { name: string }) {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
@@ -103,8 +104,13 @@ export function TransferCard({
               {item.peerName && (
                 <>
                   <span>·</span>
-                  <span>
-                    {isReceive ? `From ${item.peerName}` : `To ${item.peerName}`}
+                  <span className="inline-flex items-center gap-1.5">
+                    <PeerSigil name={item.peerName} size="xs" />
+                    <span>
+                      {isReceive
+                        ? `From ${item.peerName}`
+                        : `To ${item.peerName}`}
+                    </span>
                   </span>
                 </>
               )}
@@ -142,9 +148,16 @@ export function TransferCard({
                     <CheckCircle2 className="h-3 w-3" />
                     Integrity Verified
                   </span>
+                  {isReceive &&
+                    (item.storageMode === "opfs-worker" ||
+                      item.storageMode === "memory-fallback") && (
+                      <span className="text-slate-500 dark:text-[#8ba396]">
+                        (Sent to Downloads · Ctrl+J)
+                      </span>
+                    )}
                   {isReceive && item.storageMode === "file-system-access" && (
                     <span className="text-slate-500 dark:text-[#8ba396]">
-                      (Saved to disk)
+                      (Saved to chosen folder)
                     </span>
                   )}
                 </>
@@ -237,7 +250,7 @@ export function TransferCard({
               className="btn-ghost-pill inline-flex items-center gap-1.5 rounded-full border-emerald-500/35 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-[#4ade80]"
             >
               <Download className="h-3.5 w-3.5" />
-              Save Copy
+              Download Again
             </button>
           )}
 

@@ -1,10 +1,13 @@
 "use client";
 
-import { ArrowLeftRight, Monitor, Server } from "lucide-react";
+import { ArrowLeftRight, Server } from "lucide-react";
 import type { ConnectionPathType, DropLinkStatus } from "@/lib/types/droplink";
+import { PeerSigil } from "./PeerSigil";
 
 export function P2PLinkVisualizer({
-  localLabel = "My Computer",
+  localName,
+  localLabel = "Alden Brightcloak",
+  remoteName,
   remoteLabel = "Recipient",
   remoteOnline,
   status,
@@ -13,7 +16,9 @@ export function P2PLinkVisualizer({
   receivingActive,
   rttMs,
 }: {
+  localName?: string;
   localLabel?: string;
+  remoteName?: string;
   remoteLabel?: string;
   remoteOnline: boolean;
   status: DropLinkStatus;
@@ -45,6 +50,9 @@ export function P2PLinkVisualizer({
       ? "#f59e0b"
       : "#4ade80";
 
+  const resolvedLocalName = localName || localLabel;
+  const resolvedRemoteName = remoteName || remoteLabel;
+
   return (
     <div className="py-3 sm:px-6">
       <div className="mx-auto flex max-w-xl items-center justify-between gap-2 sm:gap-4">
@@ -54,11 +62,13 @@ export function P2PLinkVisualizer({
             {(isWaiting || sendingActive) && (
               <span className="animate-radar-ring absolute inset-0 rounded-full border border-[#4ade80]/55" />
             )}
-            <span className="relative flex h-12 w-12 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-50 text-emerald-700 shadow-md shadow-emerald-500/15 dark:border-[#4ade80]/45 dark:bg-[#0f2419] dark:text-[#4ade80]">
-              <Monitor className="h-5 w-5" />
-            </span>
+            <PeerSigil
+              name={resolvedLocalName}
+              size="lg"
+              className="relative shadow-md"
+            />
           </div>
-          <span className="max-w-[115px] truncate text-xs font-medium text-slate-700 dark:text-slate-200">
+          <span className="max-w-[140px] truncate text-xs font-medium text-slate-700 dark:text-slate-200">
             {localLabel}
           </span>
         </div>
@@ -143,18 +153,15 @@ export function P2PLinkVisualizer({
             {remoteOnline && isConnected && (
               <span className="animate-radar-ring absolute inset-0 rounded-full border border-[#4ade80]/50" />
             )}
-            <span
-              className={`relative flex h-12 w-12 items-center justify-center rounded-full border transition-all duration-300 ${
-                remoteOnline
-                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 shadow-md shadow-emerald-500/15 dark:border-[#4ade80]/45 dark:bg-[#0f2419] dark:text-[#4ade80]"
-                  : "border-slate-300/80 bg-slate-100 text-slate-400 dark:border-white/[0.1] dark:bg-white/[0.03] dark:text-[#7c9487]"
-              }`}
-            >
-              <Monitor className="h-5 w-5" />
-            </span>
+            <PeerSigil
+              name={resolvedRemoteName}
+              size="lg"
+              muted={!remoteOnline}
+              className={remoteOnline ? "relative shadow-md" : "relative"}
+            />
           </div>
-          <span className="max-w-[115px] truncate text-xs font-medium text-slate-600 dark:text-[#8ba396]">
-            {remoteOnline ? remoteLabel : "Recipient"}
+          <span className="max-w-[140px] truncate text-xs font-medium text-slate-600 dark:text-[#8ba396]">
+            {remoteOnline ? remoteLabel : "Waiting for peer"}
           </span>
         </div>
       </div>

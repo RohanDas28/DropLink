@@ -15,20 +15,7 @@ function makeDeterministicBuffer(sizeBytes: number, seed: number): Buffer {
 }
 
 async function createHeadlessPeerContext(browser: Browser): Promise<BrowserContext> {
-  const ctx = await browser.newContext({ acceptDownloads: true });
-  // Headless Chromium auto-aborts native showSaveFilePicker OS dialogs;
-  // force OPFS Worker disk streaming so full disk-backed streaming & SHA-256 verification runs E2E.
-  await ctx.addInitScript(() => {
-    try {
-      Object.defineProperty(window, "showSaveFilePicker", {
-        value: undefined,
-        configurable: true,
-      });
-    } catch {
-      // ignore
-    }
-  });
-  return ctx;
+  return browser.newContext({ acceptDownloads: true });
 }
 
 test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
@@ -43,9 +30,13 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     const fileBytes = makeDeterministicBuffer(3 * 1024 * 1024 + 137, 0x20261130);
     const expectedSha = createHash("sha256").update(fileBytes).digest("hex");
 
-    // Peer A opens DropLink, attaches file, and creates transfer room
+    // Peer A opens DropLink, verifies assigned random identity & sigil, attaches file, and creates transfer room
     await pageA.goto("/");
     await expect(pageA.getByText("Send files. Not uploads.")).toBeVisible();
+    const assignedNameA = await pageA.getByPlaceholder("My Computer").inputValue();
+    expect(assignedNameA.length).toBeGreaterThan(2);
+    expect(assignedNameA).not.toBe("My Computer");
+    await expect(pageA.locator("[data-sigil]").first()).toBeVisible();
 
     const fileInputA = pageA.locator('input[type="file"]').first();
     await fileInputA.setInputFiles({
@@ -74,9 +65,12 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
 
     // Peer B sees transfer offer under Incoming Downloads and clicks Download
     await expect(pageB.getByText("airtel-test-payload.bin")).toBeVisible();
+    const downloadPromise = pageB.waitForEvent("download", { timeout: 30_000 });
     await pageB.getByRole("button", { name: /^Download$/i }).click();
 
-    // Both sides reach Completed and show exact matching SHA-256
+    // Both sides reach Completed, trigger real browser download (Ctrl+J), and show matching SHA-256
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe("airtel-test-payload.bin");
     await expect(pageB.getByText("Integrity Verified")).toBeVisible({
       timeout: 30_000,
     });

@@ -5,12 +5,14 @@ import {
   Activity,
   Check,
   CheckCircle2,
+  Dices,
   HardDrive,
-  Laptop,
   Settings as SettingsIcon,
   Sliders,
 } from "lucide-react";
+import { PeerSigil } from "@/components/PeerSigil";
 import { ThemedSelect, ThemedSwitch } from "@/components/ThemedControls";
+import { getPeerSigilForName } from "@/lib/identity/wizard-identities";
 import {
   detectBrowserCapabilities,
   type BrowserCapabilities,
@@ -18,6 +20,7 @@ import {
 import {
   DEFAULT_PREFERENCES,
   loadUserPreferences,
+  randomizePeerDisplayName,
   saveUserPreferences,
   type UserPreferences,
 } from "@/lib/storage/preferences";
@@ -94,12 +97,32 @@ export default function SettingsPage() {
 
       {/* Identity & Tuning Card */}
       <div className="droplink-card animate-fade-up space-y-4 rounded-2xl p-5">
-        <label className="block space-y-1.5 text-xs font-medium text-slate-600 dark:text-[#8ba396]">
-          <span>Display Name</span>
-          <div className="droplink-input flex items-center gap-2.5 rounded-xl px-3.5 py-2.5">
-            <Laptop className="h-4 w-4 text-slate-500 dark:text-[#7a9184]" />
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-[#8ba396]">
+            <span>
+              Peer Identity & Sigil (
+              {getPeerSigilForName(prefs.displayName).label})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = randomizePeerDisplayName();
+                setPrefs(next);
+                setSavedToast(true);
+                setTimeout(() => setSavedToast(false), 1400);
+              }}
+              data-testid="randomize-identity-btn"
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-500/15 dark:text-[#4ade80]"
+            >
+              <Dices className="h-3 w-3" />
+              Randomize
+            </button>
+          </div>
+          <div className="droplink-input flex items-center gap-2.5 rounded-xl px-3.5 py-2">
+            <PeerSigil name={prefs.displayName} size="sm" />
             <input
               type="text"
+              aria-label="Display Name"
               value={prefs.displayName}
               maxLength={64}
               onChange={(e) =>
@@ -108,7 +131,7 @@ export default function SettingsPage() {
               className="w-full bg-transparent text-sm text-slate-900 outline-none dark:text-white"
             />
           </div>
-        </label>
+        </div>
 
         <div className="grid gap-3.5 sm:grid-cols-2">
           <ThemedSelect
@@ -173,6 +196,17 @@ export default function SettingsPage() {
               updatePrefs({
                 ...prefs,
                 tuning: { ...prefs.tuning, allowTurnFallback },
+              })
+            }
+          />
+          <ThemedSwitch
+            checked={prefs.tuning.preferDirectSavePicker}
+            label="Ask Save Location (Bypass Ctrl+J)"
+            hint="Pick a folder upfront for huge files instead of saving to Browser Downloads"
+            onChange={(preferDirectSavePicker) =>
+              updatePrefs({
+                ...prefs,
+                tuning: { ...prefs.tuning, preferDirectSavePicker },
               })
             }
           />

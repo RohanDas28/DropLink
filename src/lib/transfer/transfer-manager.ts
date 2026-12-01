@@ -669,7 +669,9 @@ export class TransferManager {
 
     const meta = item.metadata;
     const caps = await detectBrowserCapabilities();
-    const storagePlan = selectReceiverStorageMode(caps, meta.fileSize);
+    const storagePlan = selectReceiverStorageMode(caps, meta.fileSize, {
+      preferDirectSavePicker: this.tuning.preferDirectSavePicker,
+    });
 
     if (storagePlan.mode === "unsupported") {
       item.state = "failed";

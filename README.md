@@ -13,9 +13,9 @@ DropLink streams files directly between peers on separate networks or on the sam
 - **Multi-Peer Mesh Rooms**: Create 1-on-1 rooms (default `2` participants) or group rooms up to `10` participants (configurable up to `50` via `MAX_ROOM_PARTICIPANTS`). The host can expand or reduce room capacity live inside an active room using the **Add person** / `-` controls without recreating the link.
 - **Independent Multi-Peer Downloads**: Recipients see incoming offers in **Incoming Downloads** with explicit **Download** and **Save Copy** controls. Slow receivers do not block transfers to faster peers.
 - **3-Tier Disk Streaming & Persistent Resume**:
-  1. **File System Access API** (Chrome / Edge Desktop on HTTPS or `localhost`): Streams directly to the user-selected destination file on disk with persistent `FileSystemFileHandle` and chunk bitmaps in IndexedDB (`droplink_transfers_v1`).
-  2. **OPFS Dedicated Worker** (Firefox and restricted contexts): Crash-safe disk staging via `createSyncAccessHandle` outside JS heap memory, exported on completion.
-  3. **Bounded Memory Fallback** (Incognito / non-HTTPS LAN access): Safely handles files up to 256 MB while blocking oversized transfers to prevent browser out-of-memory crashes.
+  1. **OPFS Dedicated Worker + Browser Downloads Manager (`Ctrl+J`)** (Default in Chrome, Edge, and Firefox on HTTPS or `localhost`): Streams crash-safely to disk outside JS heap memory via `createSyncAccessHandle`, verifies SHA-256, and exports directly into the browser Downloads Manager (`Ctrl+J`) and default Downloads folder without an upfront Save-As prompt.
+  2. **File System Access API (`showSaveFilePicker`)**: Automatically used on Chrome / Edge Desktop when a file exceeds available OPFS quota, or when **Ask Save Location (Bypass Ctrl+J)** is enabled in **Settings** for direct-to-folder 50 GB - 100 GB+ transfers.
+  3. **Bounded Memory Fallback** (Incognito / non-HTTPS LAN access): Safely handles files up to 256 MB (exporting to `Ctrl+J` Downloads) while blocking oversized transfers to prevent browser out-of-memory crashes.
 - **End-to-End Integrity Verification**: Per-frame `DLC1` headers carry IEEE CRC32 checksums (plus optional per-chunk SHA-256), and whole-file SHA-256 verification runs incrementally in `src/workers/sha256.worker.ts` with constant memory overhead.
 - **NAT Traversal & Diagnostics**: WebRTC Perfect Negotiation, trickle ICE, automatic STUN preflight Symmetric-NAT detection, ICE restarts, live RTT/throughput telemetry, and optional ephemeral HMAC-SHA1 TURN relay fallback.
 ---
@@ -128,10 +128,10 @@ See `.env.example` for complete documentation.
 
 | Browser | Receive Storage Mode | Resume Across Restart | 20 GB - 100 GB+ Support |
 | --- | --- | --- | --- |
-| **Google Chrome (Desktop)** | File System Access API (`showSaveFilePicker`) | Yes (persisted handle + bitmap; 1-click permission grant) | Yes (limited by local disk space) |
-| **Microsoft Edge (Desktop)** | File System Access API (`showSaveFilePicker`) | Yes | Yes (limited by local disk space) |
-| **Mozilla Firefox** | OPFS Worker (`createSyncAccessHandle`) | Yes (exports file on completion) | Subject to Firefox origin storage quota |
-| **Private / Incognito / Non-HTTPS LAN** | Bounded memory fallback (capped at 256 MB) | No | Files over 256 MB blocked to prevent OOM |
+| **Google Chrome (Desktop)** | OPFS -> Browser Downloads (`Ctrl+J`) by default; optional File System Access (`showSaveFilePicker`) in Settings or above OPFS quota | Yes (OPFS checkpoint / persisted handle + bitmap) | Yes (enable **Ask Save Location** in Settings for multi-10 GB direct disk writes) |
+| **Microsoft Edge (Desktop)** | OPFS -> Browser Downloads (`Ctrl+J`) by default; optional File System Access (`showSaveFilePicker`) in Settings or above OPFS quota | Yes | Yes |
+| **Mozilla Firefox** | OPFS Worker (`createSyncAccessHandle`) -> Browser Downloads (`Ctrl+J`) | Yes | Subject to Firefox origin storage quota |
+| **Private / Incognito / Non-HTTPS LAN** | Bounded memory fallback -> Browser Downloads (`Ctrl+J`, capped at 256 MB) | No | Files over 256 MB blocked to prevent OOM |
 
 ---
 

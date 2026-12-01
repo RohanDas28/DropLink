@@ -54,6 +54,7 @@ import {
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { FileDropzone } from "./FileDropzone";
 import { P2PLinkVisualizer } from "./P2PLinkVisualizer";
+import { PeerSigil } from "./PeerSigil";
 import { TransferCard } from "./TransferCard";
 import { TurnWarningBanner } from "./TurnWarningBanner";
 
@@ -72,7 +73,7 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
 
   const [joinToken, setJoinToken] = useState<string>("");
   const [role, setRole] = useState<PeerRole>("guest");
-  const [peerName, setPeerName] = useState<string>("My Computer");
+  const [peerName, setPeerName] = useState<string>("");
   const [peers, setPeers] = useState<PeerConnectionSnapshot[]>([]);
   const [maxParticipants, setMaxParticipants] = useState<number>(2);
   const [maxAllowedParticipants, setMaxAllowedParticipants] =
@@ -616,8 +617,10 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
 
         {peers.length <= 1 ? (
           <P2PLinkVisualizer
-            localLabel={`${peerName} (${role})`}
-            remoteLabel={soleRemotePeer?.name || "Recipient"}
+            localName={peerName || "Alden Brightcloak"}
+            localLabel={`${peerName || "Alden Brightcloak"} (${role})`}
+            remoteName={soleRemotePeer?.name}
+            remoteLabel={soleRemotePeer?.name || "Waiting for peer"}
             remoteOnline={Boolean(soleRemotePeer?.online)}
             status={status}
             connectionType={diagnostics.connectionType}
@@ -630,14 +633,17 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
             data-testid="mesh-peers-grid"
             className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
           >
-            <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2.5">
-              <div className="min-w-0">
-                <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                  {peerName} (You)
-                </p>
-                <p className="text-[11px] capitalize text-emerald-700 dark:text-[#4ade80]">
-                  {role} · Ready
-                </p>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <PeerSigil name={peerName || "Alden Brightcloak"} size="sm" />
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {peerName || "Alden Brightcloak"} (You)
+                  </p>
+                  <p className="text-[11px] capitalize text-emerald-700 dark:text-[#4ade80]">
+                    {role} · Ready
+                  </p>
+                </div>
               </div>
               <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#4ade80]" />
             </div>
@@ -647,20 +653,23 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
                 key={p.peerId}
                 className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/60 px-3 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.03]"
               >
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                    {p.name}
-                  </p>
-                  <p className="truncate text-[11px] text-slate-500 dark:text-[#8ba396]">
-                    {p.channelsOpen
-                      ? `${p.diagnostics.connectionType}${
-                          (p.diagnostics.dcPingRttMs ?? p.diagnostics.rttMs) !==
-                          null
-                            ? ` · ${p.diagnostics.dcPingRttMs ?? p.diagnostics.rttMs} ms`
-                            : ""
-                        }`
-                      : p.status}
-                  </p>
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <PeerSigil name={p.name} size="sm" muted={!p.online} />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                      {p.name}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-500 dark:text-[#8ba396]">
+                      {p.channelsOpen
+                        ? `${p.diagnostics.connectionType}${
+                            (p.diagnostics.dcPingRttMs ??
+                              p.diagnostics.rttMs) !== null
+                              ? ` · ${p.diagnostics.dcPingRttMs ?? p.diagnostics.rttMs} ms`
+                              : ""
+                          }`
+                        : p.status}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {p.status === "Failed" && (

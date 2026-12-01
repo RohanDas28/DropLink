@@ -137,6 +137,7 @@ export interface TransferTuningConfig {
   mode: TuningMode;
   perChunkSha256: boolean;
   allowTurnFallback: boolean;
+  preferDirectSavePicker: boolean;
   highWaterMarkBytes: number;
   lowWaterThresholdBytes: number;
   maxInFlightBytes: number;
@@ -156,6 +157,7 @@ export const DEFAULT_TUNING_CONFIG: TransferTuningConfig = {
   mode: "adaptive",
   perChunkSha256: false,
   allowTurnFallback: true,
+  preferDirectSavePicker: false,
   highWaterMarkBytes: 4 * 1024 * 1024,
   lowWaterThresholdBytes: 512 * 1024,
   maxInFlightBytes: 16 * 1024 * 1024,
