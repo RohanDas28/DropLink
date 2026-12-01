@@ -21,7 +21,16 @@ const TokenSchema = z
   .max(128)
   .regex(/^[A-Za-z0-9_-]+$/);
 
+const PeerIdSchema = z
+  .string()
+  .trim()
+  .min(4)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/);
+
 const PasswordSchema = z.string().min(1).max(128).optional();
+
+const MaxParticipantsSchema = z.number().int().min(2).max(50);
 
 const SdpSchema = z.object({
   type: z.enum(["offer", "answer", "pranswer", "rollback"]),
@@ -42,6 +51,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("create-room"),
     peerName: PeerNameSchema,
     password: PasswordSchema,
+    maxParticipants: MaxParticipantsSchema.optional(),
   }),
   z.object({
     type: z.literal("room-info"),
@@ -57,8 +67,14 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     reconnectToken: TokenSchema.optional(),
   }),
   z.object({
+    type: z.literal("set-room-capacity"),
+    roomId: RoomIdSchema,
+    maxParticipants: MaxParticipantsSchema,
+  }),
+  z.object({
     type: z.literal("signal"),
     roomId: RoomIdSchema,
+    toPeerId: PeerIdSchema.optional(),
     kind: z.enum(["offer", "answer", "ice-candidate", "ice-restart", "bye"]),
     sdp: SdpSchema.optional(),
     candidate: CandidateSchema.optional(),
@@ -101,4 +117,5 @@ export type SignallingErrorCode =
   | "ROOM_FULL"
   | "SENDER_OFFLINE"
   | "NOT_IN_ROOM"
+  | "NOT_HOST"
   | "PEER_UNAVAILABLE";

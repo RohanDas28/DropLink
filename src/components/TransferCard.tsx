@@ -46,7 +46,7 @@ export function TransferCard({
   onResume,
   onCancel,
   onReselectFile,
-  onExportOpfs,
+  onExportFile,
 }: {
   item: TransferItem;
   onAccept: (transferId: string) => void;
@@ -55,7 +55,7 @@ export function TransferCard({
   onResume: (transferId: string) => void;
   onCancel: (transferId: string) => void;
   onReselectFile: (transferId: string, file: File) => Promise<void>;
-  onExportOpfs: (transferId: string) => void;
+  onExportFile: (transferId: string) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [reselectError, setReselectError] = useState<string | null>(null);
@@ -73,6 +73,11 @@ export function TransferCard({
 
   const isReceive = item.direction === "receive";
   const isTransferring = item.state === "transferring";
+  const canSaveCopy =
+    isReceive &&
+    item.state === "completed" &&
+    (item.storageMode === "opfs-worker" ||
+      item.storageMode === "memory-fallback");
 
   return (
     <div
@@ -95,8 +100,22 @@ export function TransferCard({
             </h3>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs tabular-nums text-slate-500 dark:text-[#8ba396]">
               <span>{formatBytes(item.metadata.fileSize)}</span>
+              {item.peerName && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {isReceive ? `From ${item.peerName}` : `To ${item.peerName}`}
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span>{pct.toFixed(0)}%</span>
+              {!isReceive && item.state === "pending-acceptance" && (
+                <>
+                  <span>·</span>
+                  <span>Waiting for download</span>
+                </>
+              )}
               {isTransferring && (
                 <>
                   <span>·</span>
@@ -123,6 +142,11 @@ export function TransferCard({
                     <CheckCircle2 className="h-3 w-3" />
                     Integrity Verified
                   </span>
+                  {isReceive && item.storageMode === "file-system-access" && (
+                    <span className="text-slate-500 dark:text-[#8ba396]">
+                      (Saved to disk)
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -135,12 +159,13 @@ export function TransferCard({
               <button
                 type="button"
                 onClick={() => onAccept(item.transferId)}
-                className="btn-emerald inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold"
+                data-testid={`download-btn-${item.transferId}`}
+                className="btn-emerald inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
               >
                 <Download className="h-3.5 w-3.5" />
                 {item.canResume && item.chunksCompleted > 0
-                  ? `Resume (${pct.toFixed(0)}%)`
-                  : "Accept Transfer"}
+                  ? `Resume Download (${pct.toFixed(0)}%)`
+                  : "Download"}
               </button>
               <button
                 type="button"
@@ -205,18 +230,16 @@ export function TransferCard({
             </>
           )}
 
-          {isReceive &&
-            item.state === "completed" &&
-            item.storageMode === "opfs-worker" && (
-              <button
-                type="button"
-                onClick={() => onExportOpfs(item.transferId)}
-                className="btn-ghost-pill inline-flex items-center gap-1.5 rounded-full border-emerald-500/35 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-[#4ade80]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Save Copy
-              </button>
-            )}
+          {canSaveCopy && (
+            <button
+              type="button"
+              onClick={() => onExportFile(item.transferId)}
+              className="btn-ghost-pill inline-flex items-center gap-1.5 rounded-full border-emerald-500/35 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-[#4ade80]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Save Copy
+            </button>
+          )}
 
           {item.state !== "completed" && item.state !== "cancelled" && (
             <button

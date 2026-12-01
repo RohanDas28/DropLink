@@ -14,6 +14,7 @@ function makeTestConfig(overrides?: Partial<SignallingConfig>): SignallingConfig
     port: 0,
     host: "127.0.0.1",
     allowedOrigins: [],
+    maxRoomParticipants: 10,
     roomIdleTtlMs: 60_000,
     roomMaxTtlMs: 120_000,
     senderReconnectGraceMs: 30_000,
@@ -35,7 +36,7 @@ function fakeSocket(id: string): WebSocket {
 }
 
 describe("RoomManager", () => {
-  it("enforces token validation, passwords, max 2 participants, and reconnection", () => {
+  it("enforces token validation, passwords, default 2-participant limit, and reconnection", () => {
     const mgr = new RoomManager(makeTestConfig());
     const hostWs = fakeSocket("host-1");
     const created = mgr.createRoom(hostWs, {
@@ -44,7 +45,10 @@ describe("RoomManager", () => {
     });
 
     // Wrong token rejected
-    const badInfo = mgr.getRoomInfo(created.room.roomId, "wrong-token-1234567890");
+    const badInfo = mgr.getRoomInfo(
+      created.room.roomId,
+      "wrong-token-1234567890"
+    );
     expect(badInfo.ok).toBe(false);
     if (!badInfo.ok) expect(badInfo.code).toBe("INVALID_TOKEN");
 
@@ -77,7 +81,7 @@ describe("RoomManager", () => {
     if (!joined.ok) return;
     expect(joined.role).toBe("guest");
 
-    // 3rd participant rejected
+    // 3rd participant rejected when room capacity is 2
     const thirdWs = fakeSocket("third-1");
     const full = mgr.joinRoom(thirdWs, {
       roomId: created.room.roomId,
@@ -86,6 +90,26 @@ describe("RoomManager", () => {
     });
     expect(full.ok).toBe(false);
     if (!full.ok) expect(full.code).toBe("ROOM_FULL");
+
+    // Host expands capacity live from 2 -> 4 so 3rd participant can join
+    const guestExpand = mgr.setRoomCapacity(guestWs, created.room.roomId, 4);
+    expect(guestExpand.ok).toBe(false);
+    if (!guestExpand.ok) expect(guestExpand.code).toBe("NOT_HOST");
+
+    const hostExpand = mgr.setRoomCapacity(hostWs, created.room.roomId, 4);
+    expect(hostExpand.ok).toBe(true);
+    if (hostExpand.ok) expect(hostExpand.maxParticipants).toBe(4);
+
+    const thirdJoined = mgr.joinRoom(thirdWs, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+      password: "secret-pass",
+      peerName: "Third-PC",
+    });
+    expect(thirdJoined.ok).toBe(true);
+    if (thirdJoined.ok) {
+      expect(thirdJoined.otherPeers).toHaveLength(2);
+    }
 
     // Host reconnects with new socket using reconnectToken
     const hostWs2 = fakeSocket("host-2");
@@ -99,7 +123,71 @@ describe("RoomManager", () => {
       expect(reconnected.reconnected).toBe(true);
       expect(reconnected.role).toBe("host");
       expect(reconnected.replacedSocket).toBe(hostWs);
+      expect(reconnected.otherPeers).toHaveLength(2);
     }
+  });
+
+  it("supports creating multi-peer rooms directly and targeted peer routing", () => {
+    const mgr = new RoomManager(makeTestConfig({ maxRoomParticipants: 6 }));
+    const hostWs = fakeSocket("host-1");
+    const created = mgr.createRoom(hostWs, {
+      peerName: "Host",
+      maxParticipants: 4,
+    });
+    expect(created.maxParticipants).toBe(4);
+
+    const g1 = fakeSocket("g1");
+    const g2 = fakeSocket("g2");
+    const g3 = fakeSocket("g3");
+    const g4 = fakeSocket("g4");
+
+    const j1 = mgr.joinRoom(g1, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+      peerName: "Peer-1",
+    });
+    const j2 = mgr.joinRoom(g2, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+      peerName: "Peer-2",
+    });
+    const j3 = mgr.joinRoom(g3, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+      peerName: "Peer-3",
+    });
+    expect(j1.ok && j2.ok && j3.ok).toBe(true);
+    if (!j1.ok || !j2.ok) return;
+
+    // 5th participant rejected at capacity 4
+    const j4 = mgr.joinRoom(g4, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+    });
+    expect(j4.ok).toBe(false);
+    if (!j4.ok) expect(j4.code).toBe("ROOM_FULL");
+
+    // Targeted signal routing
+    const missingTarget = mgr.getTargetPeer(created.room, created.peerId);
+    expect(missingTarget.ok).toBe(false);
+
+    const targeted = mgr.getTargetPeer(
+      created.room,
+      created.peerId,
+      j2.peerId
+    );
+    expect(targeted.ok).toBe(true);
+    if (targeted.ok) expect(targeted.peer.peerId).toBe(j2.peerId);
+
+    // Guest 1 leaves gracefully -> frees slot for g4
+    const left = mgr.handleDisconnect(g1, true);
+    expect(left?.roomDeleted).toBe(false);
+    const j4Retry = mgr.joinRoom(g4, {
+      roomId: created.room.roomId,
+      joinToken: created.joinToken,
+      peerName: "Peer-4",
+    });
+    expect(j4Retry.ok).toBe(true);
   });
 
   it("blocks new joins when sender disconnects and expires stale rooms", () => {
@@ -121,8 +209,8 @@ describe("RoomManager", () => {
     if (!attempt.ok) expect(attempt.code).toBe("SENDER_OFFLINE");
 
     // Sweep after grace period expires
-    const expired = mgr.sweepExpiredRooms(Date.now() + 5000);
-    expect(expired.map((e) => e.roomId)).toContain(created.room.roomId);
+    const { expiredRooms } = mgr.sweepExpiredRooms(Date.now() + 5000);
+    expect(expiredRooms.map((e) => e.roomId)).toContain(created.room.roomId);
     expect(mgr.size).toBe(0);
   });
 });

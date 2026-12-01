@@ -12,7 +12,7 @@ import {
   FailureBackoffTracker,
   SlidingWindowRateLimiter,
 } from "./rate-limiter.js";
-import { RoomManager } from "./room-manager.js";
+import { RoomManager, type PeerSlot } from "./room-manager.js";
 import { generateEphemeralTurnCredentials } from "./turn.js";
 
 interface ExtendedWebSocket extends WebSocket {
@@ -73,6 +73,15 @@ function sendError(
   message: string
 ): void {
   sendJson(socket, { type: "error", code, message });
+}
+
+function toPeerDescriptor(slot: PeerSlot) {
+  return {
+    peerId: slot.peerId,
+    role: slot.role,
+    name: slot.name,
+    connected: slot.connected,
+  };
 }
 
 export function createSignallingServer(
@@ -245,22 +254,28 @@ export function createSignallingServer(
         case "create-room": {
           // If socket was already in a room, leave previous gracefully
           const prev = roomManager.handleDisconnect(ws, true);
-          if (prev?.otherPeer?.socket) {
-            sendJson(prev.otherPeer.socket, {
-              type: "peer-left",
-              roomId: prev.roomId,
-              role: prev.role,
-              peerId: prev.peerId,
-            });
+          if (prev) {
+            for (const other of prev.otherPeers) {
+              if (other.socket) {
+                sendJson(other.socket, {
+                  type: "peer-left",
+                  roomId: prev.roomId,
+                  role: prev.role,
+                  peerId: prev.peerId,
+                });
+              }
+            }
           }
 
           const created = roomManager.createRoom(ws, {
             peerName: msg.peerName,
             password: msg.password,
+            maxParticipants: msg.maxParticipants,
           });
           logEvent("info", "room_created", {
             roomId: created.room.roomId,
             hasPassword: Boolean(msg.password),
+            maxParticipants: created.maxParticipants,
           });
           sendJson(ws, {
             type: "room-created",
@@ -271,6 +286,8 @@ export function createSignallingServer(
             reconnectToken: created.reconnectToken,
             expiresAt: created.expiresAt,
             requiresPassword: Boolean(msg.password),
+            maxParticipants: created.maxParticipants,
+            maxAllowedParticipants: created.maxAllowedParticipants,
           });
           return;
         }
@@ -351,6 +368,9 @@ export function createSignallingServer(
             roomId: outcome.room.roomId,
             role: outcome.role,
             reconnected: outcome.reconnected,
+            participantCount:
+              outcome.otherPeers.filter((p) => p.connected).length + 1,
+            maxParticipants: outcome.maxParticipants,
           });
 
           sendJson(ws, {
@@ -361,29 +381,51 @@ export function createSignallingServer(
             reconnectToken: outcome.reconnectToken,
             reconnected: outcome.reconnected,
             expiresAt: outcome.room.expiresAt,
-            peer: outcome.otherPeer
-              ? {
-                  peerId: outcome.otherPeer.peerId,
-                  role: outcome.otherPeer.role,
-                  name: outcome.otherPeer.name,
-                  connected: outcome.otherPeer.connected,
-                }
-              : null,
+            maxParticipants: outcome.maxParticipants,
+            maxAllowedParticipants: outcome.maxAllowedParticipants,
+            peer: outcome.otherPeer ? toPeerDescriptor(outcome.otherPeer) : null,
+            peers: outcome.otherPeers.map(toPeerDescriptor),
           });
 
-          if (outcome.otherPeer?.socket && outcome.otherPeer.connected) {
-            sendJson(outcome.otherPeer.socket, {
-              type: outcome.reconnected ? "peer-reconnected" : "peer-joined",
-              roomId: outcome.room.roomId,
-              peer: {
-                peerId: outcome.peerId,
-                role: outcome.role,
-                name:
-                  outcome.role === "host"
-                    ? outcome.room.host.name
-                    : outcome.room.guest?.name || "Recipient",
-                connected: true,
-              },
+          const selfDescriptor = {
+            peerId: outcome.peerId,
+            role: outcome.role,
+            name: outcome.peerName,
+            connected: true,
+          };
+
+          for (const other of outcome.otherPeers) {
+            if (other.socket && other.connected) {
+              sendJson(other.socket, {
+                type: outcome.reconnected ? "peer-reconnected" : "peer-joined",
+                roomId: outcome.room.roomId,
+                peer: selfDescriptor,
+              });
+            }
+          }
+          return;
+        }
+
+        case "set-room-capacity": {
+          const updated = roomManager.setRoomCapacity(
+            ws,
+            msg.roomId,
+            msg.maxParticipants
+          );
+          if (!updated.ok) {
+            sendError(ws, updated.code, updated.message);
+            return;
+          }
+          logEvent("info", "room_capacity_updated", {
+            roomId: updated.room.roomId,
+            maxParticipants: updated.maxParticipants,
+          });
+          for (const sock of updated.notifySockets) {
+            sendJson(sock, {
+              type: "room-updated",
+              roomId: updated.room.roomId,
+              maxParticipants: updated.maxParticipants,
+              maxAllowedParticipants: updated.maxAllowedParticipants,
             });
           }
           return;
@@ -401,24 +443,27 @@ export function createSignallingServer(
           }
 
           roomManager.touchRoom(session.room);
-          const other = roomManager.getOtherPeer(session.room, session.role);
-          if (!other || !other.connected || !other.socket) {
-            sendError(
-              ws,
-              "PEER_UNAVAILABLE",
-              "Peer is not currently connected to receive signalling."
-            );
+          const targetOutcome = roomManager.getTargetPeer(
+            session.room,
+            session.peerId,
+            msg.toPeerId
+          );
+          if (!targetOutcome.ok) {
+            sendError(ws, targetOutcome.code, targetOutcome.message);
             return;
           }
 
-          sendJson(other.socket, {
+          sendJson(targetOutcome.peer.socket!, {
             type: "signal",
             roomId: session.room.roomId,
             fromPeerId: session.peerId,
             fromRole: session.role,
+            toPeerId: targetOutcome.peer.peerId,
             kind: msg.kind,
             ...(msg.sdp !== undefined ? { sdp: msg.sdp } : {}),
-            ...(msg.candidate !== undefined ? { candidate: msg.candidate } : {}),
+            ...(msg.candidate !== undefined
+              ? { candidate: msg.candidate }
+              : {}),
           });
           return;
         }
@@ -459,13 +504,16 @@ export function createSignallingServer(
             sendError(ws, "NOT_IN_ROOM", "Not in this room.");
             return;
           }
-          if (updated.otherPeer?.socket && updated.otherPeer.connected) {
-            sendJson(updated.otherPeer.socket, {
-              type: "peer-updated",
-              roomId: updated.room.roomId,
-              role: updated.role,
-              name: msg.peerName,
-            });
+          for (const other of updated.otherPeers) {
+            if (other.socket && other.connected) {
+              sendJson(other.socket, {
+                type: "peer-updated",
+                roomId: updated.room.roomId,
+                peerId: updated.peerId,
+                role: updated.role,
+                name: msg.peerName,
+              });
+            }
           }
           return;
         }
@@ -473,26 +521,34 @@ export function createSignallingServer(
         case "leave-room": {
           const outcome = roomManager.handleDisconnect(ws, true);
           if (!outcome) return;
-          if (outcome.otherPeer?.socket) {
-            sendJson(outcome.otherPeer.socket, {
-              type: "peer-left",
-              roomId: outcome.roomId,
-              role: outcome.role,
-              peerId: outcome.peerId,
-            });
+          for (const other of outcome.otherPeers) {
+            if (other.socket) {
+              sendJson(other.socket, {
+                type: "peer-left",
+                roomId: outcome.roomId,
+                role: outcome.role,
+                peerId: outcome.peerId,
+              });
+            }
           }
           return;
         }
 
         case "close-room": {
-          const otherPeer = roomManager.closeRoom(ws, msg.roomId);
+          const closed = roomManager.closeRoom(ws, msg.roomId);
+          if (!closed.ok) {
+            sendError(ws, closed.code, closed.message);
+            return;
+          }
           logEvent("info", "room_closed", { roomId: msg.roomId });
-          if (otherPeer?.socket) {
-            sendJson(otherPeer.socket, {
-              type: "room-closed",
-              roomId: msg.roomId,
-              reason: "closed-by-peer",
-            });
+          for (const other of closed.otherPeers) {
+            if (other.socket) {
+              sendJson(other.socket, {
+                type: "room-closed",
+                roomId: msg.roomId,
+                reason: "closed-by-peer",
+              });
+            }
           }
           sendJson(ws, {
             type: "room-closed",
@@ -506,14 +562,18 @@ export function createSignallingServer(
 
     ws.on("close", () => {
       const outcome = roomManager.handleDisconnect(ws, false);
-      if (outcome && outcome.otherPeer?.socket) {
-        sendJson(outcome.otherPeer.socket, {
-          type: "peer-disconnected",
-          roomId: outcome.roomId,
-          role: outcome.role,
-          peerId: outcome.peerId,
-          reconnectGraceMs: config.senderReconnectGraceMs,
-        });
+      if (outcome) {
+        for (const other of outcome.otherPeers) {
+          if (other.socket) {
+            sendJson(other.socket, {
+              type: "peer-disconnected",
+              roomId: outcome.roomId,
+              role: outcome.role,
+              peerId: outcome.peerId,
+              reconnectGraceMs: config.senderReconnectGraceMs,
+            });
+          }
+        }
       }
     });
 
@@ -538,8 +598,8 @@ export function createSignallingServer(
   }, config.heartbeatIntervalMs);
 
   const sweepTimer = setInterval(() => {
-    const expired = roomManager.sweepExpiredRooms();
-    for (const entry of expired) {
+    const { expiredRooms, evictedPeers } = roomManager.sweepExpiredRooms();
+    for (const entry of expiredRooms) {
       logEvent("info", "room_expired", {
         roomId: entry.roomId,
         reason: entry.reason,
@@ -549,6 +609,16 @@ export function createSignallingServer(
           type: "room-closed",
           roomId: entry.roomId,
           reason: entry.reason,
+        });
+      }
+    }
+    for (const evicted of evictedPeers) {
+      for (const sock of evicted.notifySockets) {
+        sendJson(sock, {
+          type: "peer-left",
+          roomId: evicted.roomId,
+          role: evicted.role,
+          peerId: evicted.peerId,
         });
       }
     }

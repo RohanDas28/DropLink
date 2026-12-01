@@ -2,6 +2,7 @@ export interface SignallingConfig {
   port: number;
   host: string;
   allowedOrigins: string[];
+  maxRoomParticipants: number;
   roomIdleTtlMs: number;
   roomMaxTtlMs: number;
   senderReconnectGraceMs: number;
@@ -44,6 +45,10 @@ export function loadConfig(): SignallingConfig {
     port,
     host: process.env.SIGNALLING_HOST?.trim() || "0.0.0.0",
     allowedOrigins: parseCsvEnv("ALLOWED_ORIGINS"),
+    maxRoomParticipants: Math.min(
+      50,
+      parseIntEnv("MAX_ROOM_PARTICIPANTS", 10, 2)
+    ),
     roomIdleTtlMs: parseIntEnv("ROOM_IDLE_TTL_MS", 30 * 60 * 1000, 10000),
     roomMaxTtlMs: parseIntEnv("ROOM_MAX_TTL_MS", 24 * 60 * 60 * 1000, 60000),
     senderReconnectGraceMs: parseIntEnv(

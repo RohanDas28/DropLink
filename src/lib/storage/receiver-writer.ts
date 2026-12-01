@@ -1,5 +1,6 @@
 import { hashBlobIncremental } from "../crypto/sha256";
 import type { ReceiverStorageMode } from "../types/droplink";
+import { safeRandomUuid } from "../utils/format";
 
 export interface ReceiverDiskWriter {
   readonly mode: ReceiverStorageMode;
@@ -29,7 +30,7 @@ export async function hashFileWithWorker(
         const worker = new Worker(
           new URL("../../workers/sha256.worker.ts", import.meta.url)
         );
-        const id = crypto.randomUUID();
+        const id = safeRandomUuid();
 
         const onAbort = () => {
           worker.postMessage({ type: "cancel", id });

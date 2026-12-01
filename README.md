@@ -24,7 +24,7 @@ DropLink strictly separates lightweight room coordination from high-throughput p
 
 2. **Lightweight Node.js WebSocket Signalling Server (`signalling/`)**
    - Pure in-memory room management (no database required) with automatic idle/max-age/offline-grace expiration.
-   - Cryptographically random room IDs and 192-bit join tokens (stored hashed, checked in constant time), optional scrypt-hashed session passwords, max 2 participants per room, and reconnect tokens for seamless browser refreshes or network blips.
+   - Cryptographically random room IDs and 192-bit join tokens (stored hashed, checked in constant time), optional scrypt-hashed session passwords, configurable room capacity (2 to 10 participants, expandable live by the host), and reconnect tokens for seamless browser refreshes or network blips.
    - Enforces sliding-window rate limits, auth failure backoff, strict Zod message schemas, 64 KB max WebSocket frame payload, and **hard rejection of binary frames** so file contents never pass through the server.
    - Issues short-lived HMAC-SHA1 TURN REST credentials when TURN is configured (`request-turn` over WS or `/api/turn-credentials` in Next.js).
 

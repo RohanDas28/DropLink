@@ -43,11 +43,40 @@ function isLocalHostname(hostname: string): boolean {
   return false;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]"
+  );
+}
+
+function rewriteLoopbackForLanClient(rawUrl: string): string {
+  const normalized = normalizeWsUrl(rawUrl);
+  if (typeof window === "undefined") return normalized;
+  const pageHost = window.location.hostname;
+  if (!pageHost || isLoopbackHost(pageHost) || !isLocalHostname(pageHost)) {
+    return normalized;
+  }
+  try {
+    const parsed = new URL(normalized);
+    if (isLoopbackHost(parsed.hostname)) {
+      parsed.hostname = pageHost;
+      return parsed.toString().replace(/\/$/, "");
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return normalized;
+}
+
 export function getSignallingUrl(): string {
   const configured = process.env.NEXT_PUBLIC_SIGNALLING_URL?.trim();
-  if (configured) return normalizeWsUrl(configured);
+  if (configured) return rewriteLoopbackForLanClient(configured);
   if (cachedRuntimeSignallingUrl) {
-    return normalizeWsUrl(cachedRuntimeSignallingUrl);
+    return rewriteLoopbackForLanClient(cachedRuntimeSignallingUrl);
   }
 
   if (typeof window !== "undefined") {
@@ -64,9 +93,9 @@ export function getSignallingUrl(): string {
 
 async function resolveSignallingUrl(): Promise<string> {
   const configured = process.env.NEXT_PUBLIC_SIGNALLING_URL?.trim();
-  if (configured) return normalizeWsUrl(configured);
+  if (configured) return rewriteLoopbackForLanClient(configured);
   if (cachedRuntimeSignallingUrl) {
-    return normalizeWsUrl(cachedRuntimeSignallingUrl);
+    return rewriteLoopbackForLanClient(cachedRuntimeSignallingUrl);
   }
 
   if (typeof window !== "undefined") {
@@ -320,6 +349,7 @@ export class SignallingClient {
   async createRoom(options?: {
     peerName?: string;
     password?: string;
+    maxParticipants?: number;
   }): Promise<{
     roomId: string;
     joinToken: string;
@@ -328,6 +358,8 @@ export class SignallingClient {
     reconnectToken: string;
     expiresAt: number;
     requiresPassword: boolean;
+    maxParticipants: number;
+    maxAllowedParticipants: number;
   }> {
     await this.connect();
     return this.awaitResponse(
@@ -336,6 +368,9 @@ export class SignallingClient {
           type: "create-room",
           peerName: options?.peerName,
           password: options?.password || undefined,
+          ...(options?.maxParticipants !== undefined
+            ? { maxParticipants: options.maxParticipants }
+            : {}),
         }),
       (m) => (m.type === "room-created" ? m : null),
       10_000
@@ -349,6 +384,23 @@ export class SignallingClient {
       };
       return res;
     });
+  }
+
+  async setRoomCapacity(
+    roomId: string,
+    maxParticipants: number
+  ): Promise<Extract<ServerSignallingMessage, { type: "room-updated" }>> {
+    await this.connect();
+    return this.awaitResponse(
+      () =>
+        this.sendRaw({
+          type: "set-room-capacity",
+          roomId,
+          maxParticipants,
+        }),
+      (m) => (m.type === "room-updated" && m.roomId === roomId ? m : null),
+      10_000
+    );
   }
 
   async getRoomInfo(
@@ -409,6 +461,7 @@ export class SignallingClient {
 
   sendSignal(params: {
     roomId: string;
+    toPeerId?: string;
     kind: SignalKind;
     sdp?: SerializedSdp;
     candidate?: SerializedIceCandidate | null;
@@ -416,6 +469,7 @@ export class SignallingClient {
     return this.sendRaw({
       type: "signal",
       roomId: params.roomId,
+      ...(params.toPeerId ? { toPeerId: params.toPeerId } : {}),
       kind: params.kind,
       ...(params.sdp !== undefined ? { sdp: params.sdp } : {}),
       ...(params.candidate !== undefined ? { candidate: params.candidate } : {}),

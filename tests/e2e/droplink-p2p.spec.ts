@@ -72,9 +72,9 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
       /Direct P2P|STUN-assisted P2P/
     );
 
-    // Peer B sees transfer offer and clicks Accept Transfer
+    // Peer B sees transfer offer under Incoming Downloads and clicks Download
     await expect(pageB.getByText("airtel-test-payload.bin")).toBeVisible();
-    await pageB.getByRole("button", { name: /Accept Transfer/i }).click();
+    await pageB.getByRole("button", { name: /^Download$/i }).click();
 
     // Both sides reach Completed and show exact matching SHA-256
     await expect(pageB.getByText("Integrity Verified")).toBeVisible({
@@ -153,8 +153,8 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     await expect(pageB.getByText("from-a.bin")).toBeVisible();
     await expect(pageA.getByText("from-b.bin")).toBeVisible();
 
-    await pageB.getByRole("button", { name: /Accept Transfer/i }).click();
-    await pageA.getByRole("button", { name: /Accept Transfer/i }).click();
+    await pageB.getByRole("button", { name: /^Download$/i }).click();
+    await pageA.getByRole("button", { name: /^Download$/i }).click();
 
     // Verify both hashes completed cleanly
     await expect(pageB.getByText(`SHA-256: ${shaA}`)).toBeVisible({
@@ -199,7 +199,7 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
     });
 
     await expect(pageB.getByText("pause-resume-test.bin")).toBeVisible();
-    await pageB.getByRole("button", { name: /Accept Transfer/i }).click();
+    await pageB.getByRole("button", { name: /^Download$/i }).click();
 
     const pauseBtn = pageA.getByRole("button", { name: "Pause" });
     if (await pauseBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
@@ -263,7 +263,7 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
       buffer: fileBytes,
     });
     await expect(pageB.getByText("post-reload.bin")).toBeVisible();
-    await pageB.getByRole("button", { name: /Accept Transfer/i }).click();
+    await pageB.getByRole("button", { name: /^Download$/i }).click();
     await expect(pageB.getByText(`SHA-256: ${expectedSha}`)).toBeVisible({
       timeout: 30_000,
     });
@@ -274,6 +274,84 @@ test.describe("DropLink Real Two-Browser WebRTC P2P E2E", () => {
 
     await contextA.close();
     await contextB.close();
+  });
+
+  test("supports expanding room capacity live and transferring files in a 3-peer mesh", async ({
+    browser,
+  }) => {
+    const contextA = await createHeadlessPeerContext(browser);
+    const contextB = await createHeadlessPeerContext(browser);
+    const contextC = await createHeadlessPeerContext(browser);
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+    const pageC = await contextC.newPage();
+
+    const fileBytes = makeDeterministicBuffer(
+      1536 * 1024 + 99,
+      0x33333333
+    );
+    const expectedSha = createHash("sha256").update(fileBytes).digest("hex");
+
+    // Host A creates default 2-person room, then expands capacity to 3 people live
+    await pageA.goto("/");
+    await pageA.getByTestId("create-transfer-btn").click();
+    await pageA.waitForURL(/\/room\//);
+    const shareUrl = await pageA.getByTestId("share-link-input").inputValue();
+
+    await expect(pageA.getByTestId("room-capacity-badge")).toContainText(
+      "1 / 2 people"
+    );
+    await pageA.getByTestId("increase-capacity-btn").click();
+    await expect(pageA.getByTestId("room-capacity-badge")).toContainText(
+      "1 / 3 people"
+    );
+
+    // Peer B and Peer C both join
+    await pageB.goto(shareUrl);
+    await pageC.goto(shareUrl);
+
+    await expect(pageA.getByTestId("room-capacity-badge")).toContainText(
+      "3 / 3 people",
+      { timeout: 15_000 }
+    );
+    await expect(pageA.getByTestId("mesh-peers-grid")).toBeVisible();
+    await expect(pageA.getByTestId("connection-type-badge")).toContainText(
+      /Direct P2P|STUN-assisted P2P/
+    );
+    await expect(pageB.getByTestId("connection-type-badge")).toContainText(
+      /Direct P2P|STUN-assisted P2P/
+    );
+    await expect(pageC.getByTestId("connection-type-badge")).toContainText(
+      /Direct P2P|STUN-assisted P2P/
+    );
+
+    // Host drops a file -> both Peer B and Peer C see Download button and receive it
+    await pageA.locator('input[type="file"]').first().setInputFiles({
+      name: "mesh-broadcast.bin",
+      mimeType: "application/octet-stream",
+      buffer: fileBytes,
+    });
+
+    await expect(pageB.getByText("mesh-broadcast.bin")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(pageC.getByText("mesh-broadcast.bin")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await pageB.getByRole("button", { name: /^Download$/i }).click();
+    await pageC.getByRole("button", { name: /^Download$/i }).click();
+
+    await expect(pageB.getByText(`SHA-256: ${expectedSha}`)).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(pageC.getByText(`SHA-256: ${expectedSha}`)).toBeVisible({
+      timeout: 30_000,
+    });
+
+    await contextA.close();
+    await contextB.close();
+    await contextC.close();
   });
 
   test("verifies all sidebar routes, animations, settings persistence, theme toggle, and mobile responsiveness", async ({

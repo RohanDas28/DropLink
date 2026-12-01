@@ -40,7 +40,7 @@ import {
   type TransferMetadata,
   type TransferTuningConfig,
 } from "../types/droplink";
-import { sanitizeFileName } from "../utils/format";
+import { safeRandomUuid, sanitizeFileName } from "../utils/format";
 import type { DiagnosticLogger } from "../utils/logger";
 import {
   ChunkReassembler,
@@ -48,8 +48,45 @@ import {
   SpeedSampler,
 } from "./chunk-engine";
 
+export interface SharedFileSummary {
+  sharedFileId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  createdAt: number;
+  hashReady: boolean;
+}
+
+interface SharedFileEntry {
+  sharedFileId: string;
+  file: File;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  lastModified: number;
+  chunkSize: number;
+  totalChunks: number;
+  quickFingerprint: string;
+  perChunkSha256: boolean;
+  createdAt: number;
+  computedSha256: string | null;
+  hashAbort: AbortController | null;
+  hashProgressBytes: number;
+}
+
+interface PeerChannelPair {
+  peerId: string;
+  peerName: string;
+  control: RTCDataChannel;
+  data: RTCDataChannel;
+  maxWireMessageSize: number;
+}
+
 interface SendSession {
   transferId: string;
+  sharedFileId: string;
+  peerId: string;
+  peerName: string;
   transferIdBytes: Uint8Array;
   file: File | null;
   tracker: SendWindowTracker;
@@ -63,6 +100,8 @@ interface SendSession {
 
 interface ReceiveSession {
   transferId: string;
+  peerId: string;
+  peerName: string;
   metadata: TransferMetadata;
   bitmap: Uint8Array;
   chunksCompleted: number;
@@ -83,6 +122,7 @@ interface ReceiveSession {
 
 export interface TransferManagerCallbacks {
   onTransfersUpdated: (items: TransferItem[]) => void;
+  onSharedFilesUpdated?: (files: SharedFileSummary[]) => void;
   onPingRtt: (rttMs: number) => void;
   onDiagnosticsDelta: (delta: {
     currentSpeedBps?: number;
@@ -117,14 +157,11 @@ export class TransferManager {
   private readonly callbacks: TransferManagerCallbacks;
   private tuning: TransferTuningConfig = { ...DEFAULT_TUNING_CONFIG };
 
-  private controlChannel: RTCDataChannel | null = null;
-  private dataChannel: RTCDataChannel | null = null;
-  private maxWireMessageSize = 262144;
-
+  private peerChannels = new Map<string, PeerChannelPair>();
+  private sharedFiles = new Map<string, SharedFileEntry>();
   private items = new Map<string, TransferItem>();
   private sendSessions = new Map<string, SendSession>();
   private receiveSessions = new Map<string, ReceiveSession>();
-  private pendingOutgoingOffers: ControlMessage[] = [];
 
   private sendLoopRunning = false;
   private bufferLowResolvers: Array<() => void> = [];
@@ -155,9 +192,8 @@ export class TransferManager {
 
   updateTuning(partial: Partial<TransferTuningConfig>): void {
     this.tuning = { ...this.tuning, ...partial };
-    if (this.dataChannel) {
-      this.dataChannel.bufferedAmountLowThreshold =
-        this.tuning.lowWaterThresholdBytes;
+    for (const pair of this.peerChannels.values()) {
+      pair.data.bufferedAmountLowThreshold = this.tuning.lowWaterThresholdBytes;
     }
   }
 
@@ -167,8 +203,25 @@ export class TransferManager {
     );
   }
 
+  getSharedFiles(): SharedFileSummary[] {
+    return Array.from(this.sharedFiles.values())
+      .map((f) => ({
+        sharedFileId: f.sharedFileId,
+        fileName: f.fileName,
+        fileSize: f.fileSize,
+        mimeType: f.mimeType,
+        createdAt: f.createdAt,
+        hashReady: Boolean(f.computedSha256),
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   private emitItems(): void {
     this.callbacks.onTransfersUpdated(this.getItems());
+  }
+
+  private emitSharedFiles(): void {
+    this.callbacks.onSharedFilesUpdated?.(this.getSharedFiles());
   }
 
   async loadPersistedTransfers(): Promise<void> {
@@ -215,43 +268,54 @@ export class TransferManager {
   }
 
   onDataChannelsOpen(
+    peerId: string,
+    peerName: string,
     control: RTCDataChannel,
     data: RTCDataChannel,
     sctpMaxMessageSize: number
   ): void {
-    this.controlChannel = control;
-    this.dataChannel = data;
-    this.maxWireMessageSize = Math.min(sctpMaxMessageSize || 262144, 262144);
+    const maxWireMessageSize = Math.min(sctpMaxMessageSize || 262144, 262144);
     data.bufferedAmountLowThreshold = this.tuning.lowWaterThresholdBytes;
+    this.peerChannels.set(peerId, {
+      peerId,
+      peerName,
+      control,
+      data,
+      maxWireMessageSize,
+    });
 
-    // Flush any queued transfer offers
-    const flushedIds = new Set<string>();
-    const queued = this.pendingOutgoingOffers.splice(
-      0,
-      this.pendingOutgoingOffers.length
-    );
-    for (const msg of queued) {
-      if (msg.type === "transfer-offer") {
-        flushedIds.add(msg.metadata.transferId);
+    // Update peer name on existing items for this peer
+    for (const item of this.items.values()) {
+      if (item.peerId === peerId) {
+        item.peerName = peerName;
       }
-      this.sendControl(msg);
     }
 
-    // Re-send unaccepted offers or sync reconnecting outgoing transfers
+    // Ensure every active shared file has a delivery for this peer
+    for (const sharedFile of this.sharedFiles.values()) {
+      const existing = Array.from(this.sendSessions.values()).find(
+        (s) => s.sharedFileId === sharedFile.sharedFileId && s.peerId === peerId
+      );
+      if (!existing) {
+        void this.createAndOfferDelivery(sharedFile, peerId, peerName);
+      }
+    }
+
+    // Re-send unaccepted offers or sync reconnecting outgoing transfers for this peer
     for (const [transferId, item] of this.items.entries()) {
-      if (item.direction !== "send") continue;
-      if (
-        item.state === "pending-acceptance" &&
-        !flushedIds.has(transferId)
-      ) {
-        this.sendControl({ type: "transfer-offer", metadata: item.metadata });
+      if (item.direction !== "send" || item.peerId !== peerId) continue;
+      if (item.state === "pending-acceptance") {
+        this.sendControl(peerId, {
+          type: "transfer-offer",
+          metadata: item.metadata,
+        });
       } else if (
         item.state === "reconnecting" ||
         item.state === "preparing"
       ) {
         const session = this.sendSessions.get(transferId);
         if (session?.file) {
-          this.sendControl({
+          this.sendControl(peerId, {
             type: "resume-sync-request",
             transferId,
             fileName: item.metadata.fileName,
@@ -264,14 +328,17 @@ export class TransferManager {
         }
       }
     }
+
+    this.emitItems();
+    this.ensureSendLoopRunning();
   }
 
-  onDataChannelsClosed(): void {
-    this.controlChannel = null;
-    this.dataChannel = null;
+  onDataChannelsClosed(peerId: string): void {
+    this.peerChannels.delete(peerId);
     this.wakeAllWaiters();
 
     for (const [transferId, item] of this.items.entries()) {
+      if (item.peerId !== peerId) continue;
       if (item.state === "transferring" || item.state === "preparing") {
         item.state = "reconnecting";
         item.currentSpeedBps = 0;
@@ -292,6 +359,42 @@ export class TransferManager {
     this.emitItems();
   }
 
+  onPeerLeft(peerId: string): void {
+    this.onDataChannelsClosed(peerId);
+    let changed = false;
+    for (const [transferId, item] of this.items.entries()) {
+      if (item.peerId !== peerId) continue;
+      if (
+        item.direction === "send" &&
+        item.state === "pending-acceptance"
+      ) {
+        this.sendSessions.delete(transferId);
+        this.items.delete(transferId);
+        changed = true;
+      }
+    }
+    if (changed) this.emitItems();
+  }
+
+  onPeerNameUpdated(peerId: string, peerName: string): void {
+    const pair = this.peerChannels.get(peerId);
+    if (pair) pair.peerName = peerName;
+    let changed = false;
+    for (const item of this.items.values()) {
+      if (item.peerId === peerId) {
+        item.peerName = peerName;
+        changed = true;
+      }
+    }
+    for (const s of this.sendSessions.values()) {
+      if (s.peerId === peerId) s.peerName = peerName;
+    }
+    for (const r of this.receiveSessions.values()) {
+      if (r.peerId === peerId) r.peerName = peerName;
+    }
+    if (changed) this.emitItems();
+  }
+
   onBufferedAmountLow(): void {
     const list = this.bufferLowResolvers.splice(
       0,
@@ -310,25 +413,28 @@ export class TransferManager {
     this.wakeAckWaiters();
   }
 
-  private sendControl(msg: ControlMessage): boolean {
-    if (!this.controlChannel || this.controlChannel.readyState !== "open") {
+  private sendControl(peerId: string | undefined, msg: ControlMessage): boolean {
+    if (!peerId) return false;
+    const pair = this.peerChannels.get(peerId);
+    if (!pair || pair.control.readyState !== "open") {
       return false;
     }
-    this.controlChannel.send(JSON.stringify(msg));
+    pair.control.send(JSON.stringify(msg));
     return true;
   }
 
   async queueSendFiles(files: File[]): Promise<TransferItem[]> {
     const created: TransferItem[] = [];
     for (const file of files) {
-      const transferId = crypto.randomUUID();
+      const sharedFileId = safeRandomUuid();
       const chunkSize = this.tuning.chunkSize;
       const totalChunks =
         file.size === 0 ? 0 : Math.ceil(file.size / chunkSize);
-
       const quickFingerprint = await computeQuickFileFingerprint(file);
-      const metadata: TransferMetadata = {
-        transferId,
+
+      const sharedFile: SharedFileEntry = {
+        sharedFileId,
+        file,
         fileName: file.name,
         fileSize: file.size,
         mimeType: file.type || "application/octet-stream",
@@ -338,78 +444,143 @@ export class TransferManager {
         quickFingerprint,
         perChunkSha256: this.tuning.perChunkSha256,
         createdAt: Date.now(),
-      };
-
-      const tracker = new SendWindowTracker(totalChunks, chunkSize, file.size);
-      const session: SendSession = {
-        transferId,
-        transferIdBytes: uuidToBytes(transferId),
-        file,
-        tracker,
-        sampler: new SpeedSampler(),
-        hashAbort: null,
         computedSha256: null,
+        hashAbort: null,
         hashProgressBytes: 0,
-        completeSent: false,
-        retransmittedChunks: 0,
       };
-      this.sendSessions.set(transferId, session);
+      this.sharedFiles.set(sharedFileId, sharedFile);
 
-      const item: TransferItem = {
-        transferId,
-        direction: "send",
-        metadata,
-        state: "pending-acceptance",
-        bytesTransferred: 0,
-        chunksCompleted: 0,
-        currentSpeedBps: 0,
-        averageSpeedBps: 0,
-        peakSpeedBps: 0,
-        etaSeconds: null,
-        corruptedChunks: 0,
-        retransmittedChunks: 0,
-        expectedSha256: null,
-        verifiedSha256: null,
-        hashProgressBytes: 0,
-        storageMode: null,
-        savedFileReady: false,
-        canResume: true,
-        needsFileReselect: false,
-        needsPermissionGrant: false,
-        error: null,
-        startedAt: null,
-        completedAt: null,
-        updatedAt: Date.now(),
-      };
-      this.items.set(transferId, item);
-      created.push(item);
-
-      await saveTransferRecord({
-        transferId,
-        direction: "send",
-        metadata,
-        state: "pending-acceptance",
-        storageMode: null,
-        opfsFileName: null,
-        fsHandle: null,
-        chunkBitmap: tracker.ackedBitmap,
-        chunksCompleted: 0,
-        bytesTransferred: 0,
-        expectedSha256: null,
-        verifiedSha256: null,
-        error: null,
-        createdAt: metadata.createdAt,
-        updatedAt: Date.now(),
-      });
-
-      const offerMsg: ControlMessage = { type: "transfer-offer", metadata };
-      if (!this.sendControl(offerMsg)) {
-        this.pendingOutgoingOffers.push(offerMsg);
+      for (const pair of this.peerChannels.values()) {
+        const item = await this.createAndOfferDelivery(
+          sharedFile,
+          pair.peerId,
+          pair.peerName
+        );
+        created.push(item);
       }
     }
 
+    this.emitSharedFiles();
     this.emitItems();
     return created;
+  }
+
+  private async createAndOfferDelivery(
+    sharedFile: SharedFileEntry,
+    peerId: string,
+    peerName: string
+  ): Promise<TransferItem> {
+    const transferId = safeRandomUuid();
+    const metadata: TransferMetadata = {
+      transferId,
+      fileName: sharedFile.fileName,
+      fileSize: sharedFile.fileSize,
+      mimeType: sharedFile.mimeType,
+      lastModified: sharedFile.lastModified,
+      chunkSize: sharedFile.chunkSize,
+      totalChunks: sharedFile.totalChunks,
+      quickFingerprint: sharedFile.quickFingerprint,
+      perChunkSha256: sharedFile.perChunkSha256,
+      createdAt: Date.now(),
+    };
+
+    const tracker = new SendWindowTracker(
+      sharedFile.totalChunks,
+      sharedFile.chunkSize,
+      sharedFile.fileSize
+    );
+    const session: SendSession = {
+      transferId,
+      sharedFileId: sharedFile.sharedFileId,
+      peerId,
+      peerName,
+      transferIdBytes: uuidToBytes(transferId),
+      file: sharedFile.file,
+      tracker,
+      sampler: new SpeedSampler(),
+      hashAbort: null,
+      computedSha256: sharedFile.computedSha256,
+      hashProgressBytes: sharedFile.hashProgressBytes,
+      completeSent: false,
+      retransmittedChunks: 0,
+    };
+    this.sendSessions.set(transferId, session);
+
+    const item: TransferItem = {
+      transferId,
+      sharedFileId: sharedFile.sharedFileId,
+      peerId,
+      peerName,
+      direction: "send",
+      metadata,
+      state: "pending-acceptance",
+      bytesTransferred: 0,
+      chunksCompleted: 0,
+      currentSpeedBps: 0,
+      averageSpeedBps: 0,
+      peakSpeedBps: 0,
+      etaSeconds: null,
+      corruptedChunks: 0,
+      retransmittedChunks: 0,
+      expectedSha256: sharedFile.computedSha256,
+      verifiedSha256: null,
+      hashProgressBytes: sharedFile.hashProgressBytes,
+      storageMode: null,
+      savedFileReady: false,
+      canResume: true,
+      needsFileReselect: false,
+      needsPermissionGrant: false,
+      error: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: Date.now(),
+    };
+    this.items.set(transferId, item);
+
+    await saveTransferRecord({
+      transferId,
+      direction: "send",
+      metadata,
+      state: "pending-acceptance",
+      storageMode: null,
+      opfsFileName: null,
+      fsHandle: null,
+      chunkBitmap: tracker.ackedBitmap,
+      chunksCompleted: 0,
+      bytesTransferred: 0,
+      expectedSha256: sharedFile.computedSha256,
+      verifiedSha256: null,
+      error: null,
+      createdAt: metadata.createdAt,
+      updatedAt: Date.now(),
+    });
+
+    this.sendControl(peerId, { type: "transfer-offer", metadata });
+    this.emitItems();
+    return item;
+  }
+
+  async removeSharedFile(sharedFileId: string): Promise<void> {
+    const entry = this.sharedFiles.get(sharedFileId);
+    if (entry) {
+      entry.hashAbort?.abort();
+      this.sharedFiles.delete(sharedFileId);
+      this.emitSharedFiles();
+    }
+
+    const matchingIds: string[] = [];
+    for (const [id, item] of this.items.entries()) {
+      if (
+        item.sharedFileId === sharedFileId &&
+        item.state !== "completed" &&
+        item.state !== "cancelled"
+      ) {
+        matchingIds.push(id);
+      }
+    }
+    for (const id of matchingIds) {
+      await this.cancelTransfer(id);
+    }
   }
 
   async reselectFileForResume(transferId: string, file: File): Promise<void> {
@@ -443,8 +614,25 @@ export class TransferManager {
       record?.chunkBitmap ?? null
     );
 
+    const targetPeerId =
+      item.peerId && this.peerChannels.has(item.peerId)
+        ? item.peerId
+        : this.peerChannels.keys().next().value ?? "";
+    const targetPeerName = targetPeerId
+      ? this.peerChannels.get(targetPeerId)?.peerName ?? item.peerName ?? "Recipient"
+      : item.peerName ?? "Recipient";
+
+    item.peerId = targetPeerId || undefined;
+    item.peerName = targetPeerName;
+
+    const sharedFileId = item.sharedFileId || safeRandomUuid();
+    item.sharedFileId = sharedFileId;
+
     this.sendSessions.set(transferId, {
       transferId,
+      sharedFileId,
+      peerId: targetPeerId,
+      peerName: targetPeerName,
       transferIdBytes: uuidToBytes(transferId),
       file,
       tracker,
@@ -461,16 +649,18 @@ export class TransferManager {
     item.state = "preparing";
     this.emitItems();
 
-    this.sendControl({
-      type: "resume-sync-request",
-      transferId,
-      fileName: item.metadata.fileName,
-      fileSize: item.metadata.fileSize,
-      lastModified: item.metadata.lastModified,
-      quickFingerprint: item.metadata.quickFingerprint,
-      chunkSize: item.metadata.chunkSize,
-      totalChunks: item.metadata.totalChunks,
-    });
+    if (targetPeerId) {
+      this.sendControl(targetPeerId, {
+        type: "resume-sync-request",
+        transferId,
+        fileName: item.metadata.fileName,
+        fileSize: item.metadata.fileSize,
+        lastModified: item.metadata.lastModified,
+        quickFingerprint: item.metadata.quickFingerprint,
+        chunkSize: item.metadata.chunkSize,
+        totalChunks: item.metadata.totalChunks,
+      });
+    }
   }
 
   async acceptIncomingTransfer(transferId: string): Promise<void> {
@@ -484,7 +674,7 @@ export class TransferManager {
     if (storagePlan.mode === "unsupported") {
       item.state = "failed";
       item.error = storagePlan.error;
-      this.sendControl({
+      this.sendControl(item.peerId, {
         type: "transfer-reject",
         transferId,
         reason: storagePlan.error || "Unsupported storage environment",
@@ -497,6 +687,9 @@ export class TransferManager {
     item.error = storagePlan.warning;
     item.storageMode = storagePlan.mode;
     this.emitItems();
+
+    const senderPeerId = item.peerId || "";
+    const senderPeerName = item.peerName || "Sender";
 
     let session = this.receiveSessions.get(transferId);
     if (!session) {
@@ -514,6 +707,8 @@ export class TransferManager {
 
       session = {
         transferId,
+        peerId: senderPeerId,
+        peerName: senderPeerName,
         metadata: meta,
         bitmap,
         chunksCompleted: existingRec?.chunksCompleted ?? 0,
@@ -557,15 +752,14 @@ export class TransferManager {
             });
             writer = new FileSystemAccessDiskWriter(handle);
           } catch (pickerErr) {
-            // If user explicitly cancelled the save picker, abort acceptance cleanly.
             if (
               pickerErr instanceof DOMException &&
               pickerErr.name === "AbortError"
             ) {
-              throw pickerErr;
+              throw new Error(
+                "Save dialog cancelled — click Download to choose where to save."
+              );
             }
-            // In headless / restricted frames where showSaveFilePicker throws SecurityError,
-            // fall back transparently to crash-safe OPFS disk staging if supported.
             if (!caps.opfsSupported) {
               throw pickerErr;
             }
@@ -611,7 +805,7 @@ export class TransferManager {
     if (meta.totalChunks === 0) {
       await session.writer.commitCheckpoint();
       item.state = "verifying";
-      this.sendControl({
+      this.sendControl(session.peerId, {
         type: "transfer-accept",
         transferId,
         haveBitmapBase64: null,
@@ -629,7 +823,7 @@ export class TransferManager {
     const haveBitmapBase64 =
       session.chunksCompleted > 0 ? encodeBitmapBase64(session.bitmap) : null;
 
-    this.sendControl({
+    this.sendControl(session.peerId, {
       type: "transfer-accept",
       transferId,
       haveBitmapBase64,
@@ -644,7 +838,7 @@ export class TransferManager {
     if (!item || item.direction !== "receive") return;
     item.state = "cancelled";
     item.error = reason;
-    this.sendControl({ type: "transfer-reject", transferId, reason });
+    this.sendControl(item.peerId, { type: "transfer-reject", transferId, reason });
     this.emitItems();
   }
 
@@ -670,7 +864,7 @@ export class TransferManager {
       }
     }
 
-    this.sendControl({ type: "transfer-pause", transferId });
+    this.sendControl(item.peerId, { type: "transfer-pause", transferId });
     this.emitItems();
   }
 
@@ -682,7 +876,7 @@ export class TransferManager {
       await this.acceptIncomingTransfer(transferId);
       const r = this.receiveSessions.get(transferId);
       if (r) {
-        this.sendControl({
+        this.sendControl(r.peerId, {
           type: "transfer-resume",
           transferId,
           haveBitmapBase64:
@@ -703,7 +897,7 @@ export class TransferManager {
 
     item.state = "preparing";
     this.emitItems();
-    this.sendControl({
+    this.sendControl(s.peerId, {
       type: "resume-sync-request",
       transferId,
       fileName: item.metadata.fileName,
@@ -722,7 +916,7 @@ export class TransferManager {
     item.currentSpeedBps = 0;
     item.updatedAt = Date.now();
 
-    this.sendControl({
+    this.sendControl(item.peerId, {
       type: "transfer-cancel",
       transferId,
       reason: "Cancelled by user",
@@ -749,7 +943,7 @@ export class TransferManager {
     this.emitItems();
   }
 
-  async exportCompletedOpfsFile(transferId: string): Promise<void> {
+  async exportCompletedFile(transferId: string): Promise<void> {
     const r = this.receiveSessions.get(transferId);
     const item = this.items.get(transferId);
     if (r?.writer && item) {
@@ -757,7 +951,7 @@ export class TransferManager {
     }
   }
 
-  async handleControlMessage(raw: string): Promise<void> {
+  async handleControlMessage(peerId: string, raw: string): Promise<void> {
     let msg: ControlMessage;
     try {
       msg = JSON.parse(raw) as ControlMessage;
@@ -765,9 +959,16 @@ export class TransferManager {
       return;
     }
 
+    const peerName =
+      this.peerChannels.get(peerId)?.peerName || "Participant";
+
     switch (msg.type) {
       case "ping": {
-        this.sendControl({ type: "pong", id: msg.id, sentAt: msg.sentAt });
+        this.sendControl(peerId, {
+          type: "pong",
+          id: msg.id,
+          sentAt: msg.sentAt,
+        });
         return;
       }
 
@@ -786,10 +987,22 @@ export class TransferManager {
           return;
         }
         const meta = msg.metadata;
+        const existingItem = this.items.get(meta.transferId);
+        if (
+          existingItem &&
+          (existingItem.state === "transferring" ||
+            existingItem.state === "verifying" ||
+            existingItem.state === "completed")
+        ) {
+          return;
+        }
+
         const existing = await findMatchingIncompleteReceiveTransfer(meta);
 
         const item: TransferItem = {
           transferId: meta.transferId,
+          peerId,
+          peerName,
           direction: "receive",
           metadata: meta,
           state: "pending-acceptance",
@@ -973,7 +1186,6 @@ export class TransferManager {
       }
 
       case "resume-sync-request": {
-        // Receiver receives resume sync check from reconnected sender
         let r = this.receiveSessions.get(msg.transferId);
         let item = this.items.get(msg.transferId);
 
@@ -992,7 +1204,7 @@ export class TransferManager {
           });
 
           if (!rec) {
-            this.sendControl({
+            this.sendControl(peerId, {
               type: "resume-sync-response",
               transferId: msg.transferId,
               matched: false,
@@ -1003,7 +1215,6 @@ export class TransferManager {
             return;
           }
 
-          // Rehydrate receive session if handle/OPFS exists
           const bitmap = new Uint8Array(Math.ceil(rec.metadata.totalChunks / 8));
           bitmap.set(
             rec.chunkBitmap.subarray(
@@ -1014,6 +1225,8 @@ export class TransferManager {
 
           r = {
             transferId: msg.transferId,
+            peerId,
+            peerName,
             metadata: rec.metadata,
             bitmap,
             chunksCompleted: rec.chunksCompleted,
@@ -1053,10 +1266,11 @@ export class TransferManager {
                 const { committedBytes } = await r.writer.initResume();
                 this.reconcileBitmapWithDiskSize(r, committedBytes);
               } else {
-                // Needs user gesture click to grant permission
                 if (!item) {
                   item = {
                     transferId: msg.transferId,
+                    peerId,
+                    peerName,
                     direction: "receive",
                     metadata: rec.metadata,
                     state: "paused",
@@ -1076,7 +1290,7 @@ export class TransferManager {
                     canResume: true,
                     needsFileReselect: false,
                     needsPermissionGrant: true,
-                    error: "Click Resume to grant disk write permission.",
+                    error: "Click Download to grant disk write permission.",
                     startedAt: null,
                     completedAt: null,
                     updatedAt: Date.now(),
@@ -1090,6 +1304,9 @@ export class TransferManager {
               return;
             }
           }
+        } else {
+          r.peerId = peerId;
+          r.peerName = peerName;
         }
 
         if (r.writer) {
@@ -1100,6 +1317,8 @@ export class TransferManager {
         if (!item) {
           item = {
             transferId: msg.transferId,
+            peerId,
+            peerName,
             direction: "receive",
             metadata: r.metadata,
             state: "transferring",
@@ -1126,6 +1345,8 @@ export class TransferManager {
           };
           this.items.set(msg.transferId, item);
         } else {
+          item.peerId = peerId;
+          item.peerName = peerName;
           item.state = "transferring";
           item.chunksCompleted = r.chunksCompleted;
           item.bytesTransferred = r.bytesTransferred;
@@ -1133,7 +1354,7 @@ export class TransferManager {
         r.sampler.reset(r.bytesTransferred);
         this.emitItems();
 
-        this.sendControl({
+        this.sendControl(peerId, {
           type: "resume-sync-response",
           transferId: msg.transferId,
           matched: true,
@@ -1150,11 +1371,12 @@ export class TransferManager {
         if (!s || !item) return;
 
         if (!msg.matched) {
-          // Receiver lost partial file — re-offer cleanly from scratch!
-          this.sendControl({
+          item.state = "pending-acceptance";
+          this.sendControl(s.peerId, {
             type: "transfer-offer",
             metadata: item.metadata,
           });
+          this.emitItems();
           return;
         }
 
@@ -1175,7 +1397,7 @@ export class TransferManager {
     }
   }
 
-  handleBinaryData(buffer: ArrayBuffer): void {
+  handleBinaryData(peerId: string, buffer: ArrayBuffer): void {
     let frame;
     try {
       frame = decodeChunkFrame(buffer);
@@ -1191,6 +1413,10 @@ export class TransferManager {
     if (!r || !item || item.state === "cancelled" || item.state === "failed") {
       return;
     }
+    if (r.peerId && r.peerId !== peerId) {
+      r.peerId = peerId;
+      item.peerId = peerId;
+    }
 
     if (!frame.crcValid) {
       r.corruptedChunks++;
@@ -1199,7 +1425,7 @@ export class TransferManager {
       this.callbacks.onDiagnosticsDelta({
         corruptedChunksDetected: this.totalCorruptedDetected,
       });
-      this.sendControl({
+      this.sendControl(r.peerId, {
         type: "chunk-nack",
         transferId: frame.transferId,
         chunkIndex: frame.chunkIndex,
@@ -1219,7 +1445,7 @@ export class TransferManager {
         chunkSha256: frame.chunkSha256,
       });
     } catch {
-      this.sendControl({
+      this.sendControl(r.peerId, {
         type: "chunk-nack",
         transferId: frame.transferId,
         chunkIndex: frame.chunkIndex,
@@ -1239,7 +1465,7 @@ export class TransferManager {
         this.callbacks.onDiagnosticsDelta({
           corruptedChunksDetected: this.totalCorruptedDetected,
         });
-        this.sendControl({
+        this.sendControl(r.peerId, {
           type: "chunk-nack",
           transferId: frame.transferId,
           chunkIndex: frame.chunkIndex,
@@ -1253,7 +1479,6 @@ export class TransferManager {
     const chunkData = assembled.data;
     const byteOffset = chunkIndex * r.metadata.chunkSize;
 
-    // Serialize disk writes onto receive session queue (bounded by sender inFlight window!)
     r.writeQueue = r.writeQueue.then(async () => {
       if (!r.writer || item.state === "cancelled" || item.state === "failed") {
         return;
@@ -1270,7 +1495,7 @@ export class TransferManager {
         item.state = "failed";
         item.error = message;
         item.currentSpeedBps = 0;
-        this.sendControl({
+        this.sendControl(r.peerId, {
           type: "transfer-error",
           transferId: r.transferId,
           message,
@@ -1328,7 +1553,7 @@ export class TransferManager {
   private flushPendingAcks(r: ReceiveSession): void {
     if (r.pendingAckChunks.length === 0) return;
     const batch = r.pendingAckChunks.splice(0, r.pendingAckChunks.length);
-    this.sendControl({
+    this.sendControl(r.peerId, {
       type: "chunk-ack",
       transferId: r.transferId,
       ackedChunks: batch,
@@ -1338,23 +1563,54 @@ export class TransferManager {
   }
 
   private ensureSenderHashStarted(s: SendSession, item: TransferItem): void {
+    const shared = this.sharedFiles.get(s.sharedFileId);
+    if (shared?.computedSha256) {
+      s.computedSha256 = shared.computedSha256;
+      item.expectedSha256 = shared.computedSha256;
+      return;
+    }
     if (s.computedSha256 || s.hashAbort || !s.file) return;
+    if (shared?.hashAbort) return; // hash already in flight on shared file
+
     const abort = new AbortController();
-    s.hashAbort = abort;
+    if (shared) {
+      shared.hashAbort = abort;
+    } else {
+      s.hashAbort = abort;
+    }
 
     void hashFileWithWorker(
       s.file,
       (hashed) => {
+        if (shared) {
+          shared.hashProgressBytes = hashed;
+        }
         s.hashProgressBytes = hashed;
         item.hashProgressBytes = hashed;
       },
       abort.signal
     )
       .then((digest) => {
-        s.computedSha256 = digest;
-        item.expectedSha256 = digest;
-        this.emitItems();
-        void this.maybeCompleteSender(s, item);
+        if (shared) {
+          shared.computedSha256 = digest;
+          this.emitSharedFiles();
+          for (const sibling of this.sendSessions.values()) {
+            if (sibling.sharedFileId === shared.sharedFileId) {
+              sibling.computedSha256 = digest;
+              const siblingItem = this.items.get(sibling.transferId);
+              if (siblingItem) {
+                siblingItem.expectedSha256 = digest;
+                void this.maybeCompleteSender(sibling, siblingItem);
+              }
+            }
+          }
+          this.emitItems();
+        } else {
+          s.computedSha256 = digest;
+          item.expectedSha256 = digest;
+          this.emitItems();
+          void this.maybeCompleteSender(s, item);
+        }
       })
       .catch((err) => {
         if ((err as Error).name !== "AbortError") {
@@ -1382,7 +1638,7 @@ export class TransferManager {
     if (!s.computedSha256) return;
 
     s.completeSent = true;
-    this.sendControl({
+    this.sendControl(s.peerId, {
       type: "transfer-complete",
       transferId: s.transferId,
       sha256: s.computedSha256,
@@ -1416,7 +1672,7 @@ export class TransferManager {
         const msg = `Integrity verification failed: SHA-256 mismatch (expected ${r.expectedSha256.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...).`;
         item.state = "failed";
         item.error = msg;
-        this.sendControl({
+        this.sendControl(r.peerId, {
           type: "transfer-verified",
           transferId: r.transferId,
           ok: false,
@@ -1441,7 +1697,7 @@ export class TransferManager {
       item.savedFileReady = true;
 
       await this.persistReceiveState(r, "completed", null, actualSha);
-      this.sendControl({
+      this.sendControl(r.peerId, {
         type: "transfer-verified",
         transferId: r.transferId,
         ok: true,
@@ -1456,7 +1712,7 @@ export class TransferManager {
           : "Verification failed";
       item.state = "failed";
       item.error = msg;
-      this.sendControl({
+      this.sendControl(r.peerId, {
         type: "transfer-verified",
         transferId: r.transferId,
         ok: false,
@@ -1501,11 +1757,11 @@ export class TransferManager {
 
   private ensureSendLoopRunning(): void {
     if (this.sendLoopRunning || this.destroyed) return;
+    if (!this.hasAnySendWork()) return;
     this.sendLoopRunning = true;
     void this.runSendLoop().finally(() => {
       this.sendLoopRunning = false;
-      // Re-check if more work arrived just as loop exited
-      if (this.hasAnySendWork() && this.dataChannel?.readyState === "open") {
+      if (this.hasAnySendWork()) {
         this.ensureSendLoopRunning();
       }
     });
@@ -1514,6 +1770,8 @@ export class TransferManager {
   private hasAnySendWork(): boolean {
     for (const [transferId, item] of this.items.entries()) {
       if (item.direction === "send" && item.state === "transferring") {
+        const pair = item.peerId ? this.peerChannels.get(item.peerId) : null;
+        if (!pair || pair.data.readyState !== "open") continue;
         const s = this.sendSessions.get(transferId);
         if (s?.file && s.tracker.hasPendingToSend()) {
           return true;
@@ -1548,23 +1806,26 @@ export class TransferManager {
   }
 
   private async runSendLoop(): Promise<void> {
-    while (!this.destroyed && this.dataChannel?.readyState === "open") {
-      if (this.dataChannel.bufferedAmount >= this.tuning.highWaterMarkBytes) {
-        await this.waitForBufferLow();
-        continue;
-      }
-
+    while (!this.destroyed) {
       let dispatchedAny = false;
+      let blockedByBuffer = false;
       let blockedByInFlightWindow = false;
 
       for (const [transferId, item] of this.items.entries()) {
         if (item.direction !== "send" || item.state !== "transferring") {
           continue;
         }
-        const s = this.sendSessions.get(transferId);
-        if (!s?.file) continue;
+        const pair = item.peerId ? this.peerChannels.get(item.peerId) : null;
+        if (!pair || pair.data.readyState !== "open") {
+          continue;
+        }
+        if (pair.data.bufferedAmount >= this.tuning.highWaterMarkBytes) {
+          blockedByBuffer = true;
+          continue;
+        }
 
-        if (!s.tracker.hasPendingToSend()) {
+        const s = this.sendSessions.get(transferId);
+        if (!s?.file || !s.tracker.hasPendingToSend()) {
           continue;
         }
 
@@ -1585,13 +1846,17 @@ export class TransferManager {
         const chunkBytes = new Uint8Array(rawBuf);
 
         // Re-check state after async slice read
+        const currentPair = item.peerId
+          ? this.peerChannels.get(item.peerId)
+          : null;
         if (
           this.destroyed ||
-          !this.dataChannel ||
-          this.dataChannel.readyState !== "open" ||
+          !currentPair ||
+          currentPair.data.readyState !== "open" ||
           item.state !== "transferring"
         ) {
-          break;
+          s.tracker.queueNack(picked.index);
+          continue;
         }
 
         const chunkSha = item.metadata.perChunkSha256
@@ -1602,24 +1867,24 @@ export class TransferManager {
           transferIdBytes: s.transferIdBytes,
           chunkIndex: picked.index,
           chunkData: chunkBytes,
-          maxWireMessageSize: this.maxWireMessageSize,
+          maxWireMessageSize: currentPair.maxWireMessageSize,
           isRetransmit: picked.isRetransmit,
           chunkSha256: chunkSha,
         });
 
         s.tracker.markSent(picked.index, chunkBytes.length);
         for (const frame of frames) {
-          this.dataChannel.send(frame as unknown as ArrayBufferView<ArrayBuffer>);
+          currentPair.data.send(
+            frame as unknown as ArrayBufferView<ArrayBuffer>
+          );
         }
         dispatchedAny = true;
-
-        if (this.dataChannel.bufferedAmount >= this.tuning.highWaterMarkBytes) {
-          break;
-        }
       }
 
       if (!dispatchedAny) {
-        if (blockedByInFlightWindow) {
+        if (blockedByBuffer) {
+          await this.waitForBufferLow();
+        } else if (blockedByInFlightWindow) {
           await this.waitForAckOrChange();
         } else {
           break;
@@ -1731,7 +1996,6 @@ export class TransferManager {
         0
       );
       if (curSpeed > 15 * 1024 * 1024 && this.totalRetransmitted === 0) {
-        // High-speed 150-300 Mbps link detected: widen BDP pipeline window
         this.tuning.highWaterMarkBytes = 8 * 1024 * 1024;
         this.tuning.maxInFlightBytes = 24 * 1024 * 1024;
       } else if (this.totalRetransmitted > 3) {
@@ -1756,6 +2020,9 @@ export class TransferManager {
     if (this.telemetryTimer) clearInterval(this.telemetryTimer);
     if (this.adaptiveTimer) clearInterval(this.adaptiveTimer);
     this.wakeAllWaiters();
+    for (const sf of this.sharedFiles.values()) {
+      sf.hashAbort?.abort();
+    }
     for (const s of this.sendSessions.values()) {
       s.hashAbort?.abort();
     }

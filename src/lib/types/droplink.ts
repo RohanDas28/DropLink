@@ -61,6 +61,9 @@ export interface TransferMetadata {
 
 export interface TransferItem {
   transferId: string;
+  sharedFileId?: string;
+  peerId?: string;
+  peerName?: string;
   direction: TransferDirection;
   metadata: TransferMetadata;
   state: TransferState;

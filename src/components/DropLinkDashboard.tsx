@@ -20,6 +20,17 @@ import { setPendingRoomFiles } from "@/lib/transfer/pending-files";
 import { formatBytes } from "@/lib/utils/format";
 import { DiagnosticLogger } from "@/lib/utils/logger";
 import { FileDropzone } from "./FileDropzone";
+import { ThemedSelect } from "./ThemedControls";
+
+const ROOM_SIZE_OPTIONS = [
+  { value: 2, label: "2 people", hint: "1-on-1" },
+  { value: 3, label: "3 people" },
+  { value: 4, label: "4 people" },
+  { value: 5, label: "5 people" },
+  { value: 6, label: "6 people" },
+  { value: 8, label: "8 people" },
+  { value: 10, label: "10 people" },
+];
 
 export function parseDropLinkInput(rawInput: string): {
   roomId: string;
@@ -54,6 +65,7 @@ export function DropLinkDashboard({
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [peerName, setPeerName] = useState("My Computer");
   const [password, setPassword] = useState("");
+  const [maxParticipants, setMaxParticipants] = useState<number>(2);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -91,6 +103,7 @@ export function DropLinkDashboard({
       const created = await signalling.createRoom({
         peerName: peerName.trim() || "Sender",
         password: password || undefined,
+        maxParticipants,
       });
 
       try {
@@ -103,6 +116,7 @@ export function DropLinkDashboard({
             role: "host",
             peerName: peerName.trim() || "Sender",
             password: password || undefined,
+            maxParticipants: created.maxParticipants,
           })
         );
       } catch {
@@ -320,8 +334,8 @@ export function DropLinkDashboard({
         </div>
       )}
 
-      {/* Bottom 3-Column Control Row */}
-      <div className="animate-fade-up mt-4 grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
+      {/* Bottom Control Row */}
+      <div className="animate-fade-up mt-4 grid gap-2.5 sm:grid-cols-[1fr_1fr_150px_auto]">
         <div className="droplink-input flex items-center gap-2.5 rounded-full px-4 py-2.5">
           <Laptop className="h-4 w-4 shrink-0 text-slate-500 dark:text-[#7a9184]" />
           <input
@@ -347,6 +361,13 @@ export function DropLinkDashboard({
             className="w-full bg-transparent text-xs font-medium text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-[#6f8579] sm:text-sm"
           />
         </div>
+
+        <ThemedSelect
+          value={maxParticipants}
+          options={ROOM_SIZE_OPTIONS}
+          testId="room-capacity-select"
+          onChange={(val) => setMaxParticipants(val)}
+        />
 
         <button
           type="button"

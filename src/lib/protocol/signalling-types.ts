@@ -36,6 +36,8 @@ export type ServerSignallingMessage =
       reconnectToken: string;
       expiresAt: number;
       requiresPassword: boolean;
+      maxParticipants: number;
+      maxAllowedParticipants: number;
     }
   | {
       type: "room-info";
@@ -45,6 +47,9 @@ export type ServerSignallingMessage =
       senderOnline: boolean;
       hostName: string;
       guestConnected: boolean;
+      participantCount: number;
+      maxParticipants: number;
+      maxAllowedParticipants: number;
       isFull: boolean;
       expiresAt: number;
     }
@@ -56,7 +61,16 @@ export type ServerSignallingMessage =
       reconnectToken: string;
       reconnected: boolean;
       expiresAt: number;
+      maxParticipants: number;
+      maxAllowedParticipants: number;
       peer: PeerDescriptor | null;
+      peers: PeerDescriptor[];
+    }
+  | {
+      type: "room-updated";
+      roomId: string;
+      maxParticipants: number;
+      maxAllowedParticipants: number;
     }
   | {
       type: "peer-joined" | "peer-reconnected";
@@ -79,6 +93,7 @@ export type ServerSignallingMessage =
   | {
       type: "peer-updated";
       roomId: string;
+      peerId?: string;
       role: PeerRole;
       name: string;
     }
@@ -87,6 +102,7 @@ export type ServerSignallingMessage =
       roomId: string;
       fromPeerId: string;
       fromRole: PeerRole;
+      toPeerId?: string;
       kind: SignalKind;
       sdp?: SerializedSdp;
       candidate?: SerializedIceCandidate | null;
